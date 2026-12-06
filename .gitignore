@@ -2,3 +2,4 @@
 /dist
 /macos/.build
 .DS_Store
+/prototype/.build

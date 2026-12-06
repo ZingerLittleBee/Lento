@@ -2,6 +2,7 @@ SHELL := /bin/bash
 
 ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 APP := $(ROOT)/dist/Lento.app
+PROTOTYPE := $(ROOT)/dist/LentoPrototype.app
 RUST_LIB_DIR := $(ROOT)/target/release
 METALLIB_DIR := $(ROOT)/target/mlx-metallib
 ICONSET := $(ROOT)/target/AppIcon.iconset
@@ -9,7 +10,7 @@ ICON := $(ROOT)/target/AppIcon.icns
 DEPLOYMENT_TARGET := 14.0
 SIGN_IDENTITY ?= $(shell security find-identity -v -p codesigning 2>/dev/null | awk '/Apple Development/ { print $$2; exit }')
 
-.PHONY: app core swift icon run clean
+.PHONY: app core swift icon run prototype clean
 
 app: swift icon
 	rm -rf "$(APP)"
@@ -41,6 +42,16 @@ $(ICON): $(ROOT)/macos/Scripts/make_icon.swift
 run: app
 	open "$(APP)"
 
+prototype: icon
+	cd "$(ROOT)/prototype" && swift build -c release
+	rm -rf "$(PROTOTYPE)"
+	mkdir -p "$(PROTOTYPE)/Contents/MacOS" "$(PROTOTYPE)/Contents/Resources"
+	cp "$(ROOT)/prototype/.build/release/LentoPrototype" "$(PROTOTYPE)/Contents/MacOS/LentoPrototype"
+	cp "$(ROOT)/prototype/Info.plist" "$(PROTOTYPE)/Contents/Info.plist"
+	cp "$(ICON)" "$(PROTOTYPE)/Contents/Resources/AppIcon.icns"
+	codesign --force --sign - "$(PROTOTYPE)"
+	open "$(PROTOTYPE)"
+
 clean:
-	rm -rf "$(ROOT)/dist" "$(ROOT)/macos/.build"
+	rm -rf "$(ROOT)/dist" "$(ROOT)/macos/.build" "$(ROOT)/prototype/.build"
 	cd "$(ROOT)" && cargo clean
