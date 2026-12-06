@@ -4,6 +4,8 @@ All notable changes to Lento are recorded here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-07
+
 ### Added
 
 - Push-to-talk dictation with a floating HUD, hands-free lock, undo, and insert or copy.
