@@ -6,6 +6,7 @@ struct HistoryEntry: Codable, Identifiable, Hashable, Sendable {
     let text: String
     let rawText: String?
     let appName: String?
+    let bundleID: String?
     let duration: TimeInterval
 }
 
@@ -37,7 +38,7 @@ final class HistoryStore: ObservableObject {
         entries = JSONFile.load([HistoryEntry].self, from: fileURL) ?? []
     }
 
-    func add(text: String, rawText: String?, appName: String?, duration: TimeInterval) {
+    func add(text: String, rawText: String?, appName: String?, bundleID: String?, duration: TimeInterval) {
         let raw = rawText.flatMap { $0 == text || $0.isEmpty ? nil : $0 }
         let entry = HistoryEntry(
             id: UUID(),
@@ -45,14 +46,15 @@ final class HistoryStore: ObservableObject {
             text: text,
             rawText: raw,
             appName: appName,
+            bundleID: bundleID,
             duration: duration
         )
         entries.insert(entry, at: 0)
         save()
     }
 
-    func delete(_ entry: HistoryEntry) {
-        entries.removeAll { $0.id == entry.id }
+    func delete(_ ids: Set<UUID>) {
+        entries.removeAll { ids.contains($0.id) }
         save()
     }
 
@@ -72,12 +74,13 @@ final class HistoryStore: ObservableObject {
         }
     }
 
-    func exportMarkdown(_ items: [HistoryEntry]) -> String {
+    func export(_ items: [HistoryEntry], markdown: Bool) -> String {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH:mm"
         return items.map { entry in
             let app = entry.appName.map { " · \($0)" } ?? ""
-            return "**\(formatter.string(from: entry.date))\(app)**\n\n\(entry.text)\n"
+            let heading = "\(formatter.string(from: entry.date))\(app)"
+            return markdown ? "**\(heading)**\n\n\(entry.text)\n" : "\(heading)\n\(entry.text)\n"
         }
         .joined(separator: "\n")
     }

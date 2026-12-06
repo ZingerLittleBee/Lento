@@ -1,5 +1,4 @@
 import AppKit
-import Combine
 import SwiftUI
 
 @MainActor
@@ -21,22 +20,17 @@ final class OnboardingWindowController {
     }
 
     private func makeWindow() -> NSWindow {
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 640, height: 608),
-            styleMask: [.titled, .closable, .fullSizeContentView],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = "欢迎使用 Lento"
-        window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
-        window.isReleasedWhenClosed = false
         let view = OnboardingView { [weak self] in
             self?.finish()
         }
-        let hosting = NSHostingView(rootView: view.appContext(context))
-        hosting.sizingOptions = []
-        window.contentView = hosting
+        let controller = NSHostingController(rootView: view.appContext(context))
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .fullSizeContentView]
+        window.title = "欢迎使用 Lento"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isMovableByWindowBackground = true
+        window.isReleasedWhenClosed = false
         window.center()
         return window
     }
@@ -57,116 +51,93 @@ struct OnboardingView: View {
     @State private var accessibilityGranted = Permissions.accessibilityGranted
     @State private var sample = ""
 
-    private let refresh = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
-
     private var modelReady: Bool {
         models.activeTier != nil
     }
 
+    private var canReuse: Bool {
+        models.importable.contains { $0.tier != nil }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 10) {
-                AppGlyph(size: 44)
+        VStack(spacing: 0) {
+            VStack(spacing: 8) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .frame(width: 72, height: 72)
                 Text("欢迎使用 Lento")
-                    .font(.system(size: 24, weight: .semibold))
-                    .foregroundStyle(Theme.ink)
+                    .font(.title.weight(.semibold))
                 Text("按住一个键说话，松开就变成文字。准备好下面三件事就能开始。")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.secondary)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
             }
-            .padding(.top, 44)
-            .padding(.bottom, 22)
+            .padding(.top, 34)
+            .padding(.horizontal, 40)
 
-            Card {
-                OnboardingStep(
-                    index: 1,
-                    title: "允许使用麦克风",
-                    caption: "用来听你说话，声音不会离开这台 Mac",
-                    done: microphoneGranted
-                ) {
-                    Button("允许") {
-                        requestMicrophone()
-                    }
-                    .buttonStyle(PrimaryButtonStyle())
-                }
-                RowDivider()
-                OnboardingStep(
-                    index: 2,
-                    title: "允许辅助功能",
-                    caption: "用来响应快捷键，并把文字放到光标所在的位置",
-                    done: accessibilityGranted
-                ) {
-                    Button("打开系统设置") {
-                        Permissions.promptAccessibility()
-                        Permissions.openSettings(.accessibility)
-                    }
-                    .buttonStyle(PrimaryButtonStyle())
-                }
-                RowDivider()
-                OnboardingStep(
-                    index: 3,
-                    title: "准备语音模型",
-                    caption: modelCaption,
-                    done: modelReady
-                ) {
-                    modelActions
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    SectionLabel(text: "试一试")
-                    Text("点一下输入框，按住")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.tertiary)
-                    Keycap(text: settings.triggerKey.shortLabel)
-                    Text("说一句话")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.tertiary)
-                }
-                TextEditor(text: $sample)
-                    .font(.system(size: 14))
-                    .scrollContentBackground(.hidden)
-                    .padding(8)
-                    .frame(height: 92)
-                    .background(Theme.field, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(Theme.border, lineWidth: 1)
-                    )
-                    .overlay(alignment: .topLeading) {
-                        if sample.isEmpty {
-                            Text(modelReady ? "说出来的话会出现在这里…" : "模型准备好之后就能试了")
-                                .font(.system(size: 14))
-                                .foregroundStyle(Theme.tertiary)
-                                .padding(.horizontal, 13)
-                                .padding(.vertical, 8)
-                                .allowsHitTesting(false)
+            Form {
+                Section {
+                    LabeledContent {
+                        PermissionStatus(granted: microphoneGranted) {
+                            requestMicrophone()
                         }
+                    } label: {
+                        Text("麦克风")
+                        Text("用来听你说话，声音不会离开这台 Mac")
                     }
+                    LabeledContent {
+                        PermissionStatus(granted: accessibilityGranted) {
+                            Permissions.promptAccessibility()
+                            Permissions.openSettings(.accessibility)
+                        }
+                    } label: {
+                        Text("辅助功能")
+                        Text("用来响应快捷键，并把文字放到光标所在的位置")
+                    }
+                    LabeledContent {
+                        modelAction
+                    } label: {
+                        Text("语音模型")
+                        Text(modelCaption)
+                    }
+                }
+                Section {
+                    TextField("试一试", text: $sample, prompt: Text(modelReady ? "说出来的话会出现在这里" : "模型准备好之后就能试了"), axis: .vertical)
+                        .lineLimit(3, reservesSpace: true)
+                        .labelsHidden()
+                } header: {
+                    Text("试一试")
+                } footer: {
+                    Text("点一下输入框，按住 \(settings.triggerKey.shortLabel) 说一句话，松开后文字会出现在框里。")
+                        .formFooter()
+                }
             }
-            .padding(.top, 22)
-
-            Spacer(minLength: 16)
+            .formStyle(.grouped)
+            .scrollDisabled(true)
+            .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 12) {
                 Text(footnote)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.tertiary)
-                Spacer()
+                    .foregroundStyle(.secondary)
+                    .contentTransition(.opacity)
+                    .padding(.leading, 10)
+                Spacer(minLength: 12)
                 Button("开始使用", action: finish)
-                    .buttonStyle(PrimaryButtonStyle(height: 34))
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .keyboardShortcut(.defaultAction)
                     .disabled(!modelReady)
             }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 24)
         }
-        .padding(.horizontal, 36)
-        .padding(.bottom, 28)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Theme.surface)
-        .ignoresSafeArea()
-        .onReceive(refresh) { _ in
-            microphoneGranted = Permissions.microphoneGranted
-            accessibilityGranted = Permissions.accessibilityGranted
+        .frame(width: 560)
+        .animation(Motion.soft, value: modelReady)
+        .task {
+            while !Task.isCancelled {
+                microphoneGranted = Permissions.microphoneGranted
+                accessibilityGranted = Permissions.accessibilityGranted
+                try? await Task.sleep(for: .seconds(1))
+            }
         }
     }
 
@@ -175,65 +146,91 @@ struct OnboardingView: View {
             return "模型准备好之后就可以开始。"
         }
         if !microphoneGranted || !accessibilityGranted {
-            return "权限可以稍后在「通用」里补上。"
+            return "权限可以稍后在设置里补上。"
         }
         return "之后 Lento 会待在菜单栏里。"
     }
 
     private var modelCaption: String {
         if let tier = models.activeTier {
-            return "\(tier.title) 已就绪"
+            return "\(tier.title)，只在本机运行"
         }
         if models.importing {
-            return "正在复用现有模型…"
+            return "正在复用 Chime 已下载的模型"
         }
         if let failure = models.failures[.standard] {
             return failure
         }
-        if models.importable.contains(where: { $0.tier != nil }) {
-            return "检测到 Chime 已下载的模型，可以直接复用"
+        if canReuse {
+            return "这台 Mac 上已有 Chime 下载的模型，可以直接使用"
         }
         return "只在本机运行，下载约 \(Formatters.megabytes(ModelItem.standard.archiveBytes + ModelItem.editTagger.archiveBytes))"
     }
 
-    @ViewBuilder
-    private var modelActions: some View {
+    private var modelState: String {
+        if modelReady {
+            return "ready"
+        }
         if models.importing {
-            ProgressView()
-                .controlSize(.small)
-        } else if let state = models.downloads[.standard] {
-            HStack(spacing: 8) {
-                ProgressView(value: state.fraction)
-                    .progressViewStyle(.linear)
-                    .tint(Theme.accent)
-                    .frame(width: 110)
-                Text("\(Int((state.fraction * 100).rounded()))%")
-                    .font(.system(size: 11).monospacedDigit())
-                    .foregroundStyle(Theme.secondary)
-                    .frame(width: 34, alignment: .trailing)
-                Button("取消") {
-                    models.cancelDownload(.standard)
-                    models.cancelDownload(.editTagger)
+            return "importing"
+        }
+        if models.downloads[.standard] != nil {
+            return "downloading"
+        }
+        return canReuse ? "reuse" : "download"
+    }
+
+    private var modelAction: some View {
+        ZStack(alignment: .trailing) {
+            if modelReady {
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Text("已就绪")
+                        .foregroundStyle(.secondary)
                 }
-                .buttonStyle(QuietButtonStyle())
-            }
-        } else if models.importable.contains(where: { $0.tier != nil }) {
-            HStack(spacing: 8) {
-                Button("重新下载") {
+                .transition(.blurReplace)
+            } else if models.importing {
+                ProgressView()
+                    .controlSize(.small)
+                    .transition(.blurReplace)
+            } else if let state = models.downloads[.standard] {
+                HStack(spacing: 8) {
+                    Text("\(Int((state.fraction * 100).rounded()))%")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .contentTransition(.numericText())
+                    ProgressView(value: state.fraction)
+                        .progressViewStyle(.circular)
+                        .controlSize(.small)
+                    Button("取消下载", systemImage: "xmark.circle.fill") {
+                        models.cancelDownload(.standard)
+                        models.cancelDownload(.editTagger)
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.secondary)
+                    .help("取消下载")
+                }
+                .transition(.blurReplace)
+            } else if canReuse {
+                HStack(spacing: 8) {
+                    Button("重新下载") {
+                        downloadStandard()
+                    }
+                    Button("直接使用") {
+                        models.importFromChime()
+                    }
+                }
+                .transition(.blurReplace)
+            } else {
+                Button("下载") {
                     downloadStandard()
                 }
-                .buttonStyle(SecondaryButtonStyle())
-                Button("复用现有模型") {
-                    models.importFromChime()
-                }
-                .buttonStyle(PrimaryButtonStyle())
+                .transition(.blurReplace)
             }
-        } else {
-            Button("下载") {
-                downloadStandard()
-            }
-            .buttonStyle(PrimaryButtonStyle())
         }
+        .animation(Motion.soft, value: modelState)
     }
 
     private func downloadStandard() {
@@ -251,47 +248,5 @@ struct OnboardingView: View {
         } else {
             Permissions.openSettings(.microphone)
         }
-    }
-}
-
-private struct OnboardingStep<Action: View>: View {
-    let index: Int
-    let title: String
-    let caption: String
-    let done: Bool
-    @ViewBuilder var action: () -> Action
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            ZStack {
-                Circle()
-                    .fill(done ? Theme.success : Theme.field)
-                    .frame(width: 24, height: 24)
-                if done {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.white)
-                } else {
-                    Text("\(index)")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Theme.secondary)
-                }
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(Theme.ink)
-                Text(caption)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.secondary)
-                    .lineLimit(2)
-            }
-            Spacer(minLength: 12)
-            if !done {
-                action()
-            }
-        }
-        .padding(.horizontal, 14)
-        .frame(minHeight: 62)
     }
 }

@@ -33,8 +33,10 @@ final class DictationController: ObservableObject {
         case waking
         case listening
         case finishing
-        case inserted(appName: String?)
+        case inserted
         case copied
+        case undone
+        case cancelled
         case empty
         case failed(Failure)
 
@@ -55,13 +57,11 @@ final class DictationController: ObservableObject {
     }
 
     @Published private(set) var phase: Phase = .idle
-    @Published private(set) var stableText = ""
-    @Published private(set) var tailText = ""
+    @Published private(set) var previewText = ""
     @Published private(set) var locked = false
-    @Published private(set) var resultText = ""
 
     let meter = DictationMeter()
-    var onOpenSection: ((MainSection) -> Void)?
+    var onOpenModelSettings: (() -> Void)?
 
     private let settings: AppSettings
     private let models: ModelManager
@@ -80,8 +80,8 @@ final class DictationController: ObservableObject {
     private var finishStartedAt = Date.distantPast
     private var sessionToken = 0
     private var committedText = ""
-    private var previewText = ""
     private var targetAppName: String?
+    private var targetBundleID: String?
     private var hovering = false
 
     init(settings: AppSettings, models: ModelManager, history: HistoryStore, vocabulary: VocabularyStore) {
@@ -112,7 +112,7 @@ final class DictationController: ObservableObject {
                 return true
             }
             if gesture == .arming {
-                cancel()
+                abort()
             } else if phase != .idle {
                 dismiss()
             }
@@ -145,17 +145,11 @@ final class DictationController: ObservableObject {
     }
 
     func cancel() {
-        armTask?.cancel()
-        preRollTask?.cancel()
-        gesture = .none
-        locked = false
-        audio.stop()
-        guard phase.isBusy else { return }
-        sessionToken += 1
-        pollTask?.cancel()
-        engine.cancel()
-        engine.end()
-        phase = .idle
+        let wasBusy = phase.isBusy
+        abort(then: .cancelled)
+        if wasBusy {
+            scheduleHide(after: 1.2)
+        }
     }
 
     func dismiss() {
@@ -165,15 +159,10 @@ final class DictationController: ObservableObject {
     }
 
     func undoInsertion() {
+        guard phase == .inserted else { return }
         TextInserter.undo()
-        dismiss()
-    }
-
-    func copyResult() {
-        guard !resultText.isEmpty else { return }
-        TextInserter.copy(resultText)
-        phase = .copied
-        scheduleHide(after: 1.6)
+        phase = .undone
+        scheduleHide(after: 1.2)
     }
 
     func performFailureAction() {
@@ -184,7 +173,7 @@ final class DictationController: ObservableObject {
         case .accessibility:
             Permissions.openSettings(.accessibility)
         case .model:
-            onOpenSection?(.model)
+            onOpenModelSettings?()
         }
         dismiss()
     }
@@ -194,10 +183,22 @@ final class DictationController: ObservableObject {
     }
 
     func releaseModel() {
-        if phase.isBusy {
-            cancel()
-        }
+        abort()
         engine.shutdown()
+    }
+
+    private func abort(then next: Phase = .idle) {
+        armTask?.cancel()
+        preRollTask?.cancel()
+        gesture = .none
+        locked = false
+        audio.stop()
+        guard phase.isBusy else { return }
+        sessionToken += 1
+        pollTask?.cancel()
+        engine.cancel()
+        engine.end()
+        phase = next
     }
 
     private func triggerDown() {
@@ -257,7 +258,7 @@ final class DictationController: ObservableObject {
         case .holding:
             let early = Date().timeIntervalSince(sessionStartedAt) < 0.6
             if early, previewText.isEmpty, committedText.isEmpty {
-                cancel()
+                abort()
             }
         case .locked, .none:
             break
@@ -293,12 +294,11 @@ final class DictationController: ObservableObject {
         sessionToken += 1
         committedText = ""
         previewText = ""
-        stableText = ""
-        tailText = ""
-        resultText = ""
         meter.level = 0
         meter.elapsed = 0
-        targetAppName = NSWorkspace.shared.frontmostApplication?.localizedName
+        let target = NSWorkspace.shared.frontmostApplication
+        targetAppName = target?.localizedName
+        targetBundleID = target?.bundleIdentifier
 
         do {
             try engine.start(
@@ -338,7 +338,7 @@ final class DictationController: ObservableObject {
 
     private func captureFailed(_ message: String, token: Int) {
         guard token == sessionToken, phase.isBusy else { return }
-        cancel()
+        abort()
         fail(Failure(message: "麦克风没能启动", detail: message, action: nil))
     }
 
@@ -382,22 +382,19 @@ final class DictationController: ObservableObject {
                 meter.level = 0
             }
             if Date().timeIntervalSince(finishStartedAt) > 60 {
-                cancel()
+                abort()
                 fail(Failure(message: "整理超时", detail: "这一段没有处理完，请再说一次", action: nil))
             }
         case .done:
             complete(snapshot)
         case .cancelled, .idle:
-            cancel()
+            abort()
         }
     }
 
     private func updatePreview(_ text: String) {
         guard text != previewText else { return }
-        let shared = zip(text, previewText).prefix { $0 == $1 }.count
         previewText = text
-        stableText = String(text.prefix(shared))
-        tailText = String(text.dropFirst(shared))
     }
 
     private func complete(_ snapshot: VoiceSnapshot) {
@@ -421,9 +418,6 @@ final class DictationController: ObservableObject {
         }
 
         let text = ScriptSpacing.apply(vocabulary.corrector.apply(joined), insertSpaces: settings.spaceBetweenScripts)
-        resultText = text
-        stableText = text
-        tailText = ""
 
         let outcome = TextInserter.deliver(text, mode: settings.insertMode, restoreClipboard: settings.restoreClipboard)
         if settings.saveHistory {
@@ -431,12 +425,13 @@ final class DictationController: ObservableObject {
                 text: text,
                 rawText: snapshot.debug?.pass1Draft,
                 appName: targetAppName,
+                bundleID: targetBundleID,
                 duration: meter.elapsed
             )
         }
         switch outcome {
         case .inserted:
-            phase = .inserted(appName: targetAppName)
+            phase = .inserted
         case .copied:
             phase = .copied
         }

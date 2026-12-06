@@ -331,7 +331,6 @@ final class FileTranscriber: ObservableObject {
     static let supportedTypes: [UTType] = [.audio, .movie]
 
     @Published private(set) var jobs: [TranscriptJob] = []
-    @Published var selectedJobID: UUID?
 
     private let settings: AppSettings
     private let models: ModelManager
@@ -350,11 +349,6 @@ final class FileTranscriber: ObservableObject {
             stored[index].status = .cancelled
         }
         jobs = stored
-        selectedJobID = stored.first?.id
-    }
-
-    var selectedJob: TranscriptJob? {
-        jobs.first { $0.id == selectedJobID }
     }
 
     func add(_ urls: [URL]) {
@@ -377,19 +371,8 @@ final class FileTranscriber: ObservableObject {
             )
         }
         jobs.insert(contentsOf: added, at: 0)
-        selectedJobID = added.first?.id
         save()
         startNextIfIdle()
-    }
-
-    func pickFiles() {
-        let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = true
-        panel.canChooseDirectories = false
-        panel.allowedContentTypes = Self.supportedTypes
-        panel.prompt = "转写"
-        guard panel.runModal() == .OK else { return }
-        add(panel.urls)
     }
 
     func cancel(_ id: UUID) {
@@ -410,9 +393,6 @@ final class FileTranscriber: ObservableObject {
             runningTask?.cancel()
         }
         jobs.removeAll { $0.id == id }
-        if selectedJobID == id {
-            selectedJobID = jobs.first?.id
-        }
         save()
     }
 

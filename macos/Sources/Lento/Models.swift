@@ -59,13 +59,6 @@ enum ModelTier: String, CaseIterable, Identifiable, Sendable {
         case .pro: "Pro 1.7B"
         }
     }
-
-    var summary: String {
-        switch self {
-        case .standard: "响应快，占用内存小。日常听写用它就够。"
-        case .pro: "中英混说和专业术语更准，需要更多内存。"
-        }
-    }
 }
 
 enum TriggerKey: String, CaseIterable, Identifiable, Sendable {

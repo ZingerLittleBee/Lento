@@ -1,13 +1,12 @@
 import AppKit
+import Combine
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum MainSection: String, CaseIterable, Identifiable {
     case history
     case transcribe
     case vocabulary
-    case dictation
-    case model
-    case general
 
     var id: String { rawValue }
 
@@ -16,30 +15,24 @@ enum MainSection: String, CaseIterable, Identifiable {
         case .history: "记录"
         case .transcribe: "文件转写"
         case .vocabulary: "词库"
-        case .dictation: "听写"
-        case .model: "模型"
-        case .general: "通用"
         }
     }
 
     var symbol: String {
         switch self {
         case .history: "clock"
-        case .transcribe: "doc.text"
+        case .transcribe: "waveform"
         case .vocabulary: "character.book.closed"
-        case .dictation: "mic"
-        case .model: "cpu"
-        case .general: "gearshape"
         }
     }
-
-    static let primary: [MainSection] = [.history, .transcribe, .vocabulary]
-    static let settings: [MainSection] = [.dictation, .model, .general]
 }
 
 @MainActor
 final class Navigation: ObservableObject {
     @Published var section: MainSection = .history
+    @Published var importRequested = false
+    @Published var detailTitle: String?
+    var openSettings: ((SettingsTab) -> Void)?
 }
 
 @MainActor
@@ -79,6 +72,7 @@ extension View {
 final class MainWindowController {
     private let context: AppContext
     private var window: NSWindow?
+    private var titleUpdates: AnyCancellable?
 
     init(context: AppContext) {
         self.context = context
@@ -95,20 +89,19 @@ final class MainWindowController {
     }
 
     private func makeWindow() -> NSWindow {
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1040, height: 640),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = "Lento"
-        window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
+        let controller = NSHostingController(rootView: MainView().appContext(context))
+        controller.sceneBridgingOptions = .all
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 900, height: 580)
-        window.contentView = NSHostingView(rootView: MainView().appContext(context))
+        window.setContentSize(NSSize(width: 880, height: 600))
         window.center()
         window.setFrameAutosaveName("LentoMainWindow")
+        titleUpdates = context.navigation.$section
+            .combineLatest(context.navigation.$detailTitle)
+            .sink { [weak window] section, detail in
+                window?.title = detail ?? section.title
+            }
         return window
     }
 }
@@ -117,225 +110,129 @@ struct MainView: View {
     @EnvironmentObject private var navigation: Navigation
 
     var body: some View {
-        HStack(spacing: 0) {
-            Sidebar()
-                .frame(width: 212)
-                .padding(8)
-            page
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        NavigationSplitView {
+            List(selection: Binding<MainSection?>(
+                get: { navigation.section },
+                set: { section in
+                    if let section {
+                        navigation.section = section
+                    }
+                }
+            )) {
+                ForEach(MainSection.allCases) { section in
+                    Label(section.title, systemImage: section.symbol)
+                        .tag(section)
+                }
+            }
+            .navigationSplitViewColumnWidth(min: 180, ideal: 200, max: 260)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                EngineStatus()
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 16)
+            }
+        } detail: {
+            switch navigation.section {
+            case .history:
+                HistoryPage()
+            case .transcribe:
+                TranscribePage()
+            case .vocabulary:
+                VocabularyPage()
+            }
         }
-        .background(Theme.surface)
-        .ignoresSafeArea()
-        .frame(minWidth: 900, minHeight: 580)
-    }
-
-    @ViewBuilder
-    private var page: some View {
-        switch navigation.section {
-        case .history: HistoryPage()
-        case .transcribe: TranscribePage()
-        case .vocabulary: VocabularyPage()
-        case .dictation: DictationSettingsPage()
-        case .model: ModelSettingsPage()
-        case .general: GeneralSettingsPage()
-        }
+        .frame(minWidth: 720, minHeight: 460)
     }
 }
 
-private struct Sidebar: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 8) {
-                AppGlyph(size: 22)
-                Text("Lento")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Theme.ink)
-            }
-            .padding(.leading, 8)
-            .padding(.top, 40)
-            .padding(.bottom, 14)
-
-            ForEach(MainSection.primary) { section in
-                SidebarItem(section: section)
-            }
-
-            Text("设置")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Theme.tertiary)
-                .padding(.leading, 10)
-                .padding(.top, 18)
-                .padding(.bottom, 4)
-
-            ForEach(MainSection.settings) { section in
-                SidebarItem(section: section)
-            }
-
-            Spacer(minLength: 12)
-            StatusChip()
-        }
-        .padding(8)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .background(Theme.sidebar, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-    }
-}
-
-private struct SidebarItem: View {
-    let section: MainSection
-
-    @EnvironmentObject private var navigation: Navigation
-    @State private var hovering = false
-
-    private var selected: Bool {
-        navigation.section == section
-    }
-
-    var body: some View {
-        Button {
-            navigation.section = section
-        } label: {
-            HStack(spacing: 9) {
-                Image(systemName: section.symbol)
-                    .font(.system(size: 13, weight: .medium))
-                    .frame(width: 18)
-                    .foregroundStyle(selected ? Theme.accentText : Theme.secondary)
-                Text(section.title)
-                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? Theme.ink : Theme.secondary)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 32)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(selected ? Theme.raised : (hovering ? Theme.raised.opacity(0.5) : Color.clear))
-                    .shadow(color: .black.opacity(selected ? 0.06 : 0), radius: 1.5, y: 1)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-    }
-}
-
-private struct StatusChip: View {
+struct EngineStatus: View {
     @EnvironmentObject private var models: ModelManager
     @EnvironmentObject private var settings: AppSettings
-    @EnvironmentObject private var dictation: DictationController
     @EnvironmentObject private var navigation: Navigation
+
+    private var downloading: Bool {
+        models.downloads.keys.contains { $0.tier != nil } || models.importing
+    }
 
     var body: some View {
         Button {
-            if models.activeTier == nil {
-                navigation.section = .model
-            } else {
-                dictation.toggleHandsFree()
-            }
+            navigation.openSettings?(.model)
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Circle()
                     .fill(dotColor)
-                    .frame(width: 8, height: 8)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(headline)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Theme.ink)
-                    Text(hint)
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.secondary)
+                    .frame(width: 7, height: 7)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.caption.weight(.medium))
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 9)
-            .background(Theme.raised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(Theme.border, lineWidth: 1)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .help(models.activeTier == nil ? "去下载模型" : "点一下开始免按听写")
+        .help("打开模型设置")
+    }
+
+    private var title: String {
+        if let tier = models.activeTier {
+            return "\(tier.title) 已就绪"
+        }
+        return downloading ? "正在准备模型" : "还没有语音模型"
+    }
+
+    private var subtitle: String {
+        if models.activeTier != nil {
+            return "按住 \(settings.triggerKey.shortLabel) 说话"
+        }
+        return downloading ? "完成后就能开始说" : "点这里下载"
     }
 
     private var dotColor: Color {
-        if dictation.phase.isBusy {
-            return Theme.accent
+        if models.activeTier != nil {
+            return .green
         }
-        return models.activeTier == nil ? Theme.tertiary : Theme.success
-    }
-
-    private var headline: String {
-        if dictation.phase.isCapturing {
-            return "正在聆听"
-        }
-        if dictation.phase == .finishing {
-            return "整理中"
-        }
-        return models.statusLine
-    }
-
-    private var hint: String {
-        if dictation.phase.isCapturing {
-            return dictation.locked ? "再按一次 \(settings.triggerKey.shortLabel) 完成" : "松开后插入文字"
-        }
-        if models.activeTier == nil {
-            return "点这里去下载"
-        }
-        return "按住 \(settings.triggerKey.shortLabel) 说话"
+        return downloading ? .orange : .secondary
     }
 }
 
-struct AppGlyph: View {
-    var size: CGFloat = 22
+@MainActor
+enum Icons {
+    private static var apps: [String: NSImage] = [:]
 
-    private static let bars: [CGFloat] = [0.34, 0.7, 1, 0.56, 0.3]
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
-            .fill(Color(hex: 0x17191C))
-            .frame(width: size, height: size)
-            .overlay(
-                HStack(alignment: .center, spacing: size * 0.07) {
-                    ForEach(Self.bars.indices, id: \.self) { index in
-                        Capsule()
-                            .fill(Theme.accent)
-                            .frame(width: size * 0.085, height: size * 0.56 * Self.bars[index])
-                    }
-                }
-            )
-    }
-}
-
-struct SearchField: View {
-    @Binding var text: String
-    var placeholder = "搜索"
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.tertiary)
-            TextField(placeholder, text: $text)
-                .textFieldStyle(.plain)
-                .font(.system(size: 13))
-            if !text.isEmpty {
-                Button {
-                    text = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.tertiary)
-                }
-                .buttonStyle(.plain)
-            }
+    static func app(_ bundleID: String?, name: String? = nil) -> NSImage {
+        let key = bundleID ?? name ?? ""
+        if let cached = apps[key] {
+            return cached
         }
-        .padding(.horizontal, 9)
-        .frame(width: 200, height: 30)
-        .background(Theme.field, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Theme.border, lineWidth: 1)
-        )
+        let image = locate(bundleID: bundleID, name: name).map { NSWorkspace.shared.icon(forFile: $0.path) }
+            ?? NSWorkspace.shared.icon(for: .applicationBundle)
+        apps[key] = image
+        return image
+    }
+
+    private static func locate(bundleID: String?, name: String?) -> URL? {
+        if let bundleID, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+            return url
+        }
+        guard let name, !name.isEmpty else { return nil }
+        if let running = NSWorkspace.shared.runningApplications.first(where: { $0.localizedName == name }),
+           let url = running.bundleURL {
+            return url
+        }
+        let folders = ["/Applications", "/System/Applications", "/System/Applications/Utilities", NSHomeDirectory() + "/Applications"]
+        return folders
+            .map { URL(fileURLWithPath: $0).appendingPathComponent("\(name).app") }
+            .first { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    static func file(_ path: String) -> NSImage {
+        if FileManager.default.fileExists(atPath: path) {
+            return NSWorkspace.shared.icon(forFile: path)
+        }
+        let type = UTType(filenameExtension: (path as NSString).pathExtension) ?? .audio
+        return NSWorkspace.shared.icon(for: type)
     }
 }

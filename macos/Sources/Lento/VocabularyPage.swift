@@ -5,161 +5,135 @@ struct VocabularyPage: View {
     @EnvironmentObject private var vocabulary: VocabularyStore
     @State private var draft = ""
     @State private var notice: String?
-    @FocusState private var fieldFocused: Bool
+    @State private var importing = false
+    @FocusState private var focused: Bool
 
     var body: some View {
-        ScrollingPage(title: "词库", subtitle: "人名、产品名、行话，加进来之后就按你的写法来写") {
-            Button("从文件导入…") {
-                importFile()
-            }
-            .buttonStyle(SecondaryButtonStyle())
-        } content: {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    TextField("输入一个词，按回车添加", text: $draft)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 13))
-                        .focused($fieldFocused)
-                        .padding(.horizontal, 10)
-                        .frame(height: 32)
-                        .background(Theme.field, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(fieldFocused ? Theme.accent : Theme.border, lineWidth: 1)
-                        )
-                        .onSubmit(add)
-                    Button("添加", action: add)
-                        .buttonStyle(PrimaryButtonStyle(height: 32))
-                        .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
+        Form {
+            Section {
+                TextField("添加词条", text: $draft, prompt: Text("输入人名、产品名或行话，按回车添加"))
+                    .labelsHidden()
+                    .focused($focused)
+                    .onSubmit(add)
+            } footer: {
+                ZStack(alignment: .topLeading) {
+                    if let notice {
+                        Text(notice)
+                            .transition(.blurReplace)
+                    } else {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("识别成「把会议纪要发给陈子萱，再同步到 github 上」")
+                            Text("会写成「把会议纪要发给\(Text("陈梓萱").fontWeight(.semibold))，再同步到 \(Text("GitHub").fontWeight(.semibold)) 上」")
+                        }
+                        .transition(.blurReplace)
+                    }
                 }
-                Text(notice ?? "多个词可以用逗号隔开，一次加完。")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(notice == nil ? Theme.tertiary : Theme.accentText)
-                    .padding(.leading, 2)
+                .font(.callout)
+                .formFooter()
             }
-
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    SectionLabel(text: "我的词")
-                    Spacer()
-                    Text("\(vocabulary.terms.count) / \(VocabularyStore.maxTerms)")
-                        .font(.system(size: 11.5).monospacedDigit())
-                        .foregroundStyle(Theme.tertiary)
-                }
+            Section {
                 if vocabulary.terms.isEmpty {
-                    Text("还没有词。先加几个你常说、但总被听错的。")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(Theme.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(14)
-                        .background(Theme.field.opacity(0.6), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                } else {
-                    FlowLayout(spacing: 8) {
-                        ForEach(vocabulary.terms, id: \.self) { term in
-                            TermChip(term: term) {
-                                vocabulary.remove(term)
-                            }
+                    Text("还没有词条。先加几个你常说、但总被听错的词。")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(vocabulary.terms, id: \.self) { term in
+                    TermRow(term: term) {
+                        withAnimation(Motion.soft) {
+                            vocabulary.remove(term)
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-            }
-
-            VStack(alignment: .leading, spacing: 8) {
-                SectionLabel(text: "它是怎么起作用的")
-                Card {
-                    HStack(alignment: .top, spacing: 0) {
-                        example(label: "没加词库", text: "把会议纪要发给陈子萱，再同步到 github 上", highlight: false)
-                        Rectangle()
-                            .fill(Theme.hairline)
-                            .frame(width: 1)
-                        example(label: "加了「陈梓萱」「GitHub」", text: "把会议纪要发给陈梓萱，再同步到 GitHub 上", highlight: true)
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                }
-                Text("词库只在本机使用。读音相同的中文会改成词库里的写法，英文会统一成词库里的大小写。")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.tertiary)
-                    .padding(.leading, 2)
+            } header: {
+                Text("\(vocabulary.terms.count) 个词条")
+            } footer: {
+                Text("读音相同的中文会改成词库里的写法，英文会统一成词库里的大小写。多个词可以用逗号隔开一次添加，最多 \(VocabularyStore.maxTerms) 个。词库只在这台 Mac 上使用。")
+                    .formFooter()
             }
         }
-    }
-
-    private func example(label: String, text: String, highlight: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(label)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(highlight ? Theme.accentText : Theme.tertiary)
-            Text(text)
-                .font(.system(size: 13))
-                .foregroundStyle(highlight ? Theme.ink : Theme.secondary)
-                .lineSpacing(3)
+        .formStyle(.grouped)
+        .onChange(of: draft) {
+            guard notice != nil else { return }
+            withAnimation(Motion.soft) {
+                notice = nil
+            }
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(highlight ? Theme.tint : Color.clear)
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText, .commaSeparatedText]) { result in
+            guard case let .success(url) = result else { return }
+            let count = withAnimation(Motion.soft) {
+                vocabulary.importTerms(from: url)
+            }
+            show(count > 0 ? "从文件导入了 \(count) 个词条" : "这个文件里没有新的词条")
+        }
+        .toolbar {
+            ToolbarItemGroup {
+                Button("从文件导入…", systemImage: "square.and.arrow.down") {
+                    importing = true
+                }
+                .help("从文本文件导入词条")
+                Button("添加词条", systemImage: "plus") {
+                    focused = true
+                }
+                .help("添加词条")
+            }
+        }
+        .navigationSubtitle("让人名和术语按你的写法出现")
     }
 
     private func add() {
         let separators = CharacterSet(charactersIn: ",，、;；\n")
-        let pieces = draft.components(separatedBy: separators)
         var added = 0
-        var skipped = 0
-        for piece in pieces where !piece.trimmingCharacters(in: .whitespaces).isEmpty {
-            if vocabulary.add(piece) {
-                added += 1
-            } else {
-                skipped += 1
+        var duplicates: [String] = []
+        withAnimation(Motion.soft) {
+            for piece in draft.components(separatedBy: separators).reversed() {
+                let term = piece.trimmingCharacters(in: .whitespaces)
+                guard !term.isEmpty else { continue }
+                if vocabulary.add(term) {
+                    added += 1
+                } else {
+                    duplicates.append(term)
+                }
             }
         }
         if added > 0 {
             draft = ""
         }
-        notice = skipped > 0 ? "有 \(skipped) 个词已经在词库里了。" : nil
-        fieldFocused = true
+        if let first = duplicates.first {
+            show(duplicates.count == 1 ? "「\(first)」已经在词库里了" : "有 \(duplicates.count) 个词已经在词库里了")
+        }
+        focused = true
     }
 
-    private func importFile() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.plainText, .commaSeparatedText]
-        panel.allowsMultipleSelection = false
-        panel.prompt = "导入"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        let count = vocabulary.importTerms(from: url)
-        notice = count > 0 ? "导入了 \(count) 个词。" : "这个文件里没有新词。"
+    private func show(_ message: String) {
+        withAnimation(Motion.soft) {
+            notice = message
+        }
     }
 }
 
-private struct TermChip: View {
+struct TermRow: View {
     let term: String
     let remove: () -> Void
-
     @State private var hovering = false
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack {
             Text(term)
-                .font(.system(size: 12.5))
-                .foregroundStyle(Theme.ink)
-                .lineLimit(1)
-            Button(action: remove) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 8.5, weight: .bold))
-                    .foregroundStyle(hovering ? Theme.danger : Theme.tertiary)
-                    .frame(width: 14, height: 14)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("删除")
+            Spacer()
+            Button("删除", systemImage: "minus.circle.fill", action: remove)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .opacity(hovering ? 1 : 0)
+                .help("删除")
         }
-        .padding(.leading, 10)
-        .padding(.trailing, 6)
-        .frame(height: 28)
-        .background(Theme.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Theme.border, lineWidth: 1)
-        )
-        .onHover { hovering = $0 }
+        .contentShape(.rect)
+        .onHover { value in
+            withAnimation(.easeOut(duration: 0.15)) {
+                hovering = value
+            }
+        }
+        .contextMenu {
+            Button("删除", role: .destructive, action: remove)
+        }
     }
 }
