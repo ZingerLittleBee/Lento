@@ -13,7 +13,7 @@ CODESIGN_TIMESTAMP ?= --timestamp=none
 CODESIGN := codesign --force --options runtime $(CODESIGN_TIMESTAMP) --sign "$(if $(SIGN_IDENTITY),$(SIGN_IDENTITY),-)"
 SPARKLE := $(APP)/Contents/Frameworks/Sparkle.framework
 
-.PHONY: app core swift icon run prototype clean
+.PHONY: app core swift icon run prototype clean publish
 
 app: swift icon
 	rm -rf "$(APP)"
@@ -58,6 +58,9 @@ prototype: icon
 	cp "$(ICON)" "$(PROTOTYPE)/Contents/Resources/AppIcon.icns"
 	codesign --force --sign - "$(PROTOTYPE)"
 	open "$(PROTOTYPE)"
+
+publish:
+	@VERSION="$(VERSION)" DRY_RUN="$(DRY_RUN)" YES="$(YES)" "$(ROOT)/macos/Scripts/publish.sh"
 
 clean:
 	rm -rf "$(ROOT)/dist" "$(ROOT)/macos/.build" "$(ROOT)/prototype/.build"

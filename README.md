@@ -57,6 +57,27 @@ Audio never leaves the Mac. The network is used to download models and to check 
 
 The app starts the recognition worker as a subprocess of itself (`Lento --voice-worker`), so a crash in the model runtime cannot take the app down, and the worker exits after an idle period to free memory.
 
+## Releasing
+
+Releases are cut locally with `make publish`, because the build is signed with a Developer ID certificate and notarized with credentials from the login keychain.
+
+```sh
+make publish DRY_RUN=1        # print the plan and run the checks
+make publish                  # patch bump from the newest release
+make publish VERSION=0.2.0    # explicit version
+make publish YES=1            # skip the confirmation prompt
+```
+
+Every change is recorded under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) as it lands. Publishing renames that section to the new version and uses it verbatim as the release notes, both on GitHub and in the update window. The version is declared in `macos/Resources/Info.plist` (`CFBundleShortVersionString` and `CFBundleVersion`, which are kept equal) and in the workspace `Cargo.toml`.
+
+The script then builds the app, packages `Lento-X.Y.Z.dmg`, notarizes and staples it, signs it for Sparkle, writes `appcast.xml`, pushes the release commit and an annotated `vX.Y.Z` tag, and creates the GitHub release with both files. The app reads its update feed from `https://github.com/ZingerLittleBee/Lento/releases/latest/download/appcast.xml`, so the newest release is always the one offered.
+
+One-time setup on the release Mac:
+
+- A **Developer ID Application** certificate in the login keychain. Set `RELEASE_IDENTITY` to a SHA-1 hash to pick one when there are several.
+- A notarytool profile, created with `xcrun notarytool store-credentials`, whose name is exported as `NOTARY_PROFILE`.
+- The Sparkle EdDSA private key in the login keychain, matching `SUPublicEDKey` in `Info.plist`. Sparkle's tools live in `macos/.build/artifacts/sparkle/Sparkle/bin` after `make app`. Back the key up with `generate_keys -x <file>` and restore it on another Mac with `generate_keys -f <file>`. Without it, installed copies can no longer be updated. Set `SPARKLE_KEY_ACCOUNT` if the key is stored under an account other than `ed25519`.
+
 ## Credits
 
 The speech recognition engine, model packs, and voice activity detection weights come from [Chime](https://github.com/tyrchen/chime) by Tian Chen. See [NOTICE](NOTICE).
