@@ -72,9 +72,7 @@ Every change is recorded under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md)
 
 The tag push starts the workflow. It builds the app on a GitHub-hosted macOS runner, signs it with the Developer ID certificate from a temporary keychain, notarizes and staples both `Lento.app` and `Lento-X.Y.Z.dmg`, signs the DMG for Sparkle, writes `appcast.xml`, and creates the GitHub release with both files. The app reads its update feed from `https://github.com/ZingerLittleBee/Lento/releases/latest/download/appcast.xml`, so the newest release is always the one offered.
 
-Running the workflow by hand (`gh workflow run release.yml`) does the same signed and notarized build from `main` with the `[Unreleased]` notes and keeps the DMG and appcast as a workflow artifact without publishing anything.
-
-The workflow reads its credentials from the `release` environment, which only `v*` tags and `main` can deploy to:
+The workflow reads its credentials from the `release` environment, which only `v*` tags can deploy to:
 
 | Secret | Contents |
 | --- | --- |

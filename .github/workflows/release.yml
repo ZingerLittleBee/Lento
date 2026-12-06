@@ -3,7 +3,6 @@ name: Release
 on:
   push:
     tags: ['v*']
-  workflow_dispatch:
 
 permissions: {}
 
@@ -25,15 +24,9 @@ jobs:
           persist-credentials: false
 
       - name: Extract release notes from CHANGELOG
-        env:
-          EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          if [ "$EVENT" = push ]; then
-            version="${GITHUB_REF_NAME#v}"
-          else
-            version=Unreleased
-          fi
+          version="${GITHUB_REF_NAME#v}"
           notes="$RUNNER_TEMP/notes/release-notes.md"
           mkdir -p "$(dirname "$notes")"
           awk -v v="$version" '
@@ -125,7 +118,7 @@ jobs:
         env:
           NOTES_FILE: ${{ runner.temp }}/notes/release-notes.md
           OUT_DIR: ${{ runner.temp }}/out
-          RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+          RELEASE_TAG: ${{ github.ref_name }}
           DEVELOPER_ID_SHA1: ${{ vars.DEVELOPER_ID_SHA1 }}
           ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
           ASC_API_KEY_ID: ${{ vars.ASC_API_KEY_ID }}
@@ -150,7 +143,6 @@ jobs:
   publish:
     name: Publish the GitHub release
     needs: build
-    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

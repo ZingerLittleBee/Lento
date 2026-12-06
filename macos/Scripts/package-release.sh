@@ -17,7 +17,7 @@ step() {
     printf '\n==> %s\n' "$*"
 }
 
-for name in NOTES_FILE OUT_DIR DEVELOPER_ID_SHA1 ASC_API_KEY_P8 ASC_API_KEY_ID ASC_API_ISSUER_ID \
+for name in RELEASE_TAG NOTES_FILE OUT_DIR DEVELOPER_ID_SHA1 ASC_API_KEY_P8 ASC_API_KEY_ID ASC_API_ISSUER_ID \
     SPARKLE_ED_PRIVATE_KEY SPARKLE_PUBLIC_ED_KEY GITHUB_REPOSITORY; do
     [ -n "${!name:-}" ] || fail "$name is required"
 done
@@ -28,7 +28,7 @@ NOTES="$(cat "$NOTES_FILE")"
 [ -d "$APP" ] || fail "$APP is missing; build it with make app"
 
 VERSION="$(plutil -extract CFBundleShortVersionString raw "$INFO_PLIST")"
-TAG="${RELEASE_TAG:-v$VERSION}"
+TAG="$RELEASE_TAG"
 [ "$TAG" = "v$VERSION" ] || fail "$TAG does not match version $VERSION in $INFO_PLIST"
 [ "$(plutil -extract CFBundleVersion raw "$APP/Contents/Info.plist")" = "$VERSION" ] || fail "$APP is not version $VERSION"
 [ "$(plutil -extract SUPublicEDKey raw "$APP/Contents/Info.plist")" = "$SPARKLE_PUBLIC_ED_KEY" ] \
