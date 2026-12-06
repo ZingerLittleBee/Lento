@@ -1,0 +1,28 @@
+Lento Third-Party Attributions
+==============================
+
+Lento's own source code is licensed under the MIT License (see LICENSE).
+
+1. Chime voice engine (MIT OR Apache-2.0)
+   https://github.com/tyrchen/chime
+   Copyright (c) 2026 Tian Chen
+
+   Lento links the `chime-voice` crate and its patched `mlx-sys` crate at
+   tag v0.32.0, and bundles the voice activity detection weights
+   `vad_causal_mel_fp16.safetensors` from the same repository.
+
+2. Chime voice model packs
+   https://github.com/tyrchen/chime/releases
+
+   The recognition models and the edit tagger are not part of this
+   repository. Lento downloads them at runtime from the Chime release
+   assets. They are derived from Qwen3-ASR and Qwen3 by the Alibaba Cloud
+   Qwen Team. See the Chime repository and the upstream model cards for
+   their license terms.
+
+3. MLX (MIT License)
+   https://github.com/ml-explore/mlx
+   Copyright (c) 2023 Apple Inc.
+
+Other Rust dependencies are listed in Cargo.lock with their respective
+licenses.
