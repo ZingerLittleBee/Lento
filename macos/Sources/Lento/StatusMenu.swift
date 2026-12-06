@@ -64,6 +64,13 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         menu.removeAllItems()
 
         menu.addItem(.sectionHeader(title: context.models.statusLine))
+        if let version = context.updates.pendingVersion {
+            let update = MenuAction("更新到 Lento \(version)…") { [weak self] in
+                self?.context.updates.checkForUpdates()
+            }
+            update.image = NSImage(systemSymbolName: "arrow.down.circle", accessibilityDescription: nil)
+            menu.addItem(update)
+        }
         if dictation.phase.isCapturing {
             menu.addItem(MenuAction("完成听写") {
                 dictation.finish()

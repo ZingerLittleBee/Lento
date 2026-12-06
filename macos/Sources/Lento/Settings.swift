@@ -171,6 +171,7 @@ struct SettingsForm<Content: View>: View {
 struct GeneralSettings: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var history: HistoryStore
+    @EnvironmentObject private var updates: UpdateController
     @State private var microphoneGranted = Permissions.microphoneGranted
     @State private var accessibilityGranted = Permissions.accessibilityGranted
     @State private var confirmingClear = false
@@ -232,8 +233,40 @@ struct GeneralSettings: View {
                 }
             } header: {
                 Text("权限")
+            }
+            Section {
+                Toggle(isOn: Binding(get: { updates.automaticChecks }, set: { updates.automaticChecks = $0 })) {
+                    Text("自动检查更新")
+                    Text("每天在后台看一次有没有新版本")
+                }
+                if updates.allowsAutomaticInstalls {
+                    Toggle(isOn: Binding(get: { updates.automaticInstalls }, set: { updates.automaticInstalls = $0 })) {
+                        Text("自动下载并安装")
+                        Text("新版本会在退出 Lento 时装好")
+                    }
+                    .disabled(!updates.automaticChecks)
+                }
+                LabeledContent {
+                    Button("检查更新…") {
+                        updates.checkForUpdates()
+                    }
+                    .disabled(!updates.canCheck)
+                } label: {
+                    if let version = updates.pendingVersion {
+                        Text("新版本 \(version) 可以安装")
+                    } else {
+                        Text("Lento \(UpdateController.currentVersion)")
+                    }
+                    if let lastCheck = updates.lastCheck {
+                        Text("上次检查：\(lastCheck.formatted(.relative(presentation: .named)))")
+                    } else {
+                        Text("还没有检查过")
+                    }
+                }
+            } header: {
+                Text("更新")
             } footer: {
-                Text("Lento \(Self.version) · 语音识别基于开源项目 Chime 的本地引擎与 Qwen3-ASR 模型")
+                Text("语音识别基于开源项目 Chime 的本地引擎与 Qwen3-ASR 模型")
                     .formFooter()
             }
         }
@@ -254,10 +287,6 @@ struct GeneralSettings: View {
         } message: {
             Text("这台 Mac 上保存的 \(history.entries.count) 条记录都会被删除，无法恢复。")
         }
-    }
-
-    private static var version: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
     }
 
     private func requestMicrophone() {

@@ -9,6 +9,9 @@ let package = Package(
     products: [
         .executable(name: "Lento", targets: ["Lento"])
     ],
+    dependencies: [
+        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.1")
+    ],
     targets: [
         .target(
             name: "CLentoCore",
@@ -17,7 +20,10 @@ let package = Package(
         ),
         .executableTarget(
             name: "Lento",
-            dependencies: ["CLentoCore"],
+            dependencies: [
+                "CLentoCore",
+                .product(name: "Sparkle", package: "Sparkle")
+            ],
             path: "Sources/Lento",
             linkerSettings: [
                 .linkedLibrary("lento_core"),

@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         context.settings.applyActivationPolicy()
+        context.updates.start()
         buildMainMenu()
         buildStatusItem()
         wire()
@@ -136,6 +137,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
             keyEquivalent: ""
         )
+        appMenu.addItem(MenuAction("检查更新…") { [weak self] in
+            self?.context.updates.checkForUpdates()
+        })
         appMenu.addItem(.separator())
         appMenu.addItem(MenuAction("设置…", key: ",") { [weak self] in
             self?.settingsWindow.show()

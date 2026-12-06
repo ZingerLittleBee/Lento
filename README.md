@@ -8,10 +8,12 @@ Lento is a native macOS speech-to-text app. Hold a key, speak, release, and the 
 - **Floating HUD.** Shows the input level, a live preview of the text, and the outcome, with undo and copy.
 - **Insert or copy.** Text is pasted into the frontmost app, or only copied to the clipboard. The previous clipboard content can be restored afterwards.
 - **Output styles.** Verbatim, light cleanup (fillers removed, punctuation added), or written polish.
+- **Custom rewrite styles.** Describe the format you want in a sentence, such as a Markdown to-do list, a work email, or an English translation, and Lento rewrites the dictation before inserting it. Styles can switch automatically per app and also apply to file transcripts. Rewriting runs on a local Qwen3 model or an OpenAI-compatible endpoint, and a set of presets is installed on first launch.
 - **File transcription.** Drop audio or video files, or use Open With in Finder. Results are timestamped and export to TXT, Markdown, or SRT.
 - **History.** Searchable, with copy, delete, Markdown export, and a retention period.
 - **Vocabulary.** Names and jargon you add are written your way: Chinese homophones are rewritten to the listed form, Latin terms are normalized to the listed casing.
 - **Model management.** Download the standard (0.6B) or Pro (1.7B) model, switch between them, or reuse models already downloaded by Chime.
+- **Automatic updates.** Lento checks for new versions once a day and installs them when it quits. Both can be turned off in the General settings page.
 
 ## Requirements
 
@@ -45,7 +47,7 @@ Models are downloaded from the Chime release assets, verified against pinned SHA
 | Pro 1.7B | 846 MB | Higher accuracy, more memory |
 | Polish engine | 78 MB | Used only by the written polish style |
 
-Audio and text never leave the Mac. The network is used only to download models.
+Audio never leaves the Mac. The network is used to download models and to check for updates. Text leaves the Mac only when a rewrite style is set to use an OpenAI-compatible endpoint, and then it goes to that endpoint.
 
 ## Layout
 

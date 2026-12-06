@@ -45,6 +45,7 @@ final class AppContext {
     let styles: StyleStore
     let rewriteModels: RewriteModels
     let rewriter: Rewriter
+    let updates: UpdateController
     let dictation: DictationController
     let transcriber: FileTranscriber
 
@@ -57,6 +58,7 @@ final class AppContext {
         styles = StyleStore(settings: settings)
         rewriteModels = RewriteModels(settings: settings)
         rewriter = Rewriter(settings: settings, models: rewriteModels)
+        updates = UpdateController()
         dictation = DictationController(
             settings: settings,
             models: models,
@@ -79,6 +81,7 @@ extension View {
             .environmentObject(context.styles)
             .environmentObject(context.rewriteModels)
             .environmentObject(context.rewriter)
+            .environmentObject(context.updates)
             .environmentObject(context.dictation)
             .environmentObject(context.transcriber)
     }
