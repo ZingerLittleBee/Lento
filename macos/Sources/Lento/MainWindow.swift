@@ -42,6 +42,9 @@ final class AppContext {
     let vocabulary: VocabularyStore
     let navigation: Navigation
     let models: ModelManager
+    let styles: StyleStore
+    let rewriteModels: RewriteModels
+    let rewriter: Rewriter
     let dictation: DictationController
     let transcriber: FileTranscriber
 
@@ -51,8 +54,18 @@ final class AppContext {
         vocabulary = VocabularyStore()
         navigation = Navigation()
         models = ModelManager(settings: settings)
-        dictation = DictationController(settings: settings, models: models, history: history, vocabulary: vocabulary)
-        transcriber = FileTranscriber(settings: settings, models: models, vocabulary: vocabulary)
+        styles = StyleStore(settings: settings)
+        rewriteModels = RewriteModels(settings: settings)
+        rewriter = Rewriter(settings: settings, models: rewriteModels)
+        dictation = DictationController(
+            settings: settings,
+            models: models,
+            history: history,
+            vocabulary: vocabulary,
+            styles: styles,
+            rewriter: rewriter
+        )
+        transcriber = FileTranscriber(settings: settings, models: models, vocabulary: vocabulary, rewriter: rewriter)
     }
 }
 
@@ -63,6 +76,9 @@ extension View {
             .environmentObject(context.vocabulary)
             .environmentObject(context.navigation)
             .environmentObject(context.models)
+            .environmentObject(context.styles)
+            .environmentObject(context.rewriteModels)
+            .environmentObject(context.rewriter)
             .environmentObject(context.dictation)
             .environmentObject(context.transcriber)
     }

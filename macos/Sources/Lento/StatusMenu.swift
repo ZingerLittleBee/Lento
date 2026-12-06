@@ -102,11 +102,15 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
         menu.addItem(.sectionHeader(title: "输出风格"))
-        for style in OutputStyle.allCases {
-            let styleItem = MenuAction(style.title) {
-                settings.outputStyle = style
+        let styles = context.styles
+        for choice in styles.choices {
+            let styleItem = MenuAction(styles.title(for: choice)) {
+                settings.style = choice
             }
-            styleItem.state = settings.outputStyle == style ? .on : .off
+            styleItem.state = settings.style == choice ? .on : .off
+            if let custom = styles.custom(for: choice) {
+                styleItem.toolTip = custom.prompt
+            }
             menu.addItem(styleItem)
         }
 
@@ -150,7 +154,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             glyph.removeAllSymbolEffects()
             show("waveform")
             glyph.addSymbolEffect(.variableColor.iterative.dimInactiveLayers.nonReversing)
-        case .finishing:
+        case .finishing, .rewriting:
             glyph.removeAllSymbolEffects()
             glyph.addSymbolEffect(.pulse.wholeSymbol)
         case .inserted, .copied:

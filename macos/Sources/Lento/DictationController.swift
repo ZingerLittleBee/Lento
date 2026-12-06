@@ -33,6 +33,7 @@ final class DictationController: ObservableObject {
         case waking
         case listening
         case finishing
+        case rewriting
         case inserted
         case copied
         case undone
@@ -45,7 +46,7 @@ final class DictationController: ObservableObject {
         }
 
         var isBusy: Bool {
-            isCapturing || self == .finishing
+            isCapturing || self == .finishing || self == .rewriting
         }
     }
 
@@ -59,6 +60,8 @@ final class DictationController: ObservableObject {
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var previewText = ""
     @Published private(set) var locked = false
+    @Published private(set) var styleName: String?
+    @Published private(set) var fallbackNote: String?
 
     let meter = DictationMeter()
     var onOpenModelSettings: (() -> Void)?
@@ -67,6 +70,8 @@ final class DictationController: ObservableObject {
     private let models: ModelManager
     private let history: HistoryStore
     private let vocabulary: VocabularyStore
+    private let styles: StyleStore
+    private let rewriter: Rewriter
     private let engine = VoiceEngine()
     private let audio = AudioCapture()
 
@@ -75,6 +80,8 @@ final class DictationController: ObservableObject {
     private var pollTask: Task<Void, Never>?
     private var hideTask: Task<Void, Never>?
     private var preRollTask: Task<Void, Never>?
+    private var rewriteTask: Task<Void, Never>?
+    private var rewriteWatchdog: Task<Void, Never>?
     private var lastTapAt = Date.distantPast
     private var sessionStartedAt = Date.distantPast
     private var finishStartedAt = Date.distantPast
@@ -82,13 +89,24 @@ final class DictationController: ObservableObject {
     private var committedText = ""
     private var targetAppName: String?
     private var targetBundleID: String?
+    private var activeStyle: WritingStyle?
+    private var original: (text: String, rawText: String?)?
     private var hovering = false
 
-    init(settings: AppSettings, models: ModelManager, history: HistoryStore, vocabulary: VocabularyStore) {
+    init(
+        settings: AppSettings,
+        models: ModelManager,
+        history: HistoryStore,
+        vocabulary: VocabularyStore,
+        styles: StyleStore,
+        rewriter: Rewriter
+    ) {
         self.settings = settings
         self.models = models
         self.history = history
         self.vocabulary = vocabulary
+        self.styles = styles
+        self.rewriter = rewriter
     }
 
     var triggerLabel: String {
@@ -158,6 +176,12 @@ final class DictationController: ObservableObject {
         phase = .idle
     }
 
+    func skipRewrite() {
+        guard phase == .rewriting, let original else { return }
+        stopRewrite()
+        deliver(original.text, rawText: original.rawText, styleName: nil, note: nil)
+    }
+
     func undoInsertion() {
         guard phase == .inserted else { return }
         TextInserter.undo()
@@ -195,10 +219,21 @@ final class DictationController: ObservableObject {
         audio.stop()
         guard phase.isBusy else { return }
         sessionToken += 1
-        pollTask?.cancel()
-        engine.cancel()
-        engine.end()
+        if phase == .rewriting {
+            stopRewrite()
+        } else {
+            pollTask?.cancel()
+            engine.cancel()
+            engine.end()
+        }
         phase = next
+    }
+
+    private func stopRewrite() {
+        rewriteTask?.cancel()
+        rewriteTask = nil
+        rewriteWatchdog?.cancel()
+        rewriteWatchdog = nil
     }
 
     private func triggerDown() {
@@ -299,6 +334,15 @@ final class DictationController: ObservableObject {
         let target = NSWorkspace.shared.frontmostApplication
         targetAppName = target?.localizedName
         targetBundleID = target?.bundleIdentifier
+        let rule = styles.rule(for: targetBundleID)
+        let choice = rule?.style ?? settings.style
+        activeStyle = styles.custom(for: choice)
+        styleName = activeStyle != nil || rule != nil ? styles.title(for: choice) : nil
+        fallbackNote = nil
+        original = nil
+        if activeStyle != nil, rewriter.readiness == .ready {
+            rewriter.prepare()
+        }
 
         do {
             try engine.start(
@@ -306,7 +350,7 @@ final class DictationController: ObservableObject {
                 prompt: vocabulary.prompt,
                 livePreview: settings.livePreview,
                 maxSeconds: 600,
-                style: settings.outputStyle
+                style: choice.engineStyle
             )
         } catch {
             gesture = .none
@@ -418,15 +462,64 @@ final class DictationController: ObservableObject {
         }
 
         let text = ScriptSpacing.apply(vocabulary.corrector.apply(joined), insertSpaces: settings.spaceBetweenScripts)
+        let rawText = snapshot.debug?.pass1Draft
+        guard let style = activeStyle else {
+            deliver(text, rawText: rawText, styleName: nil, note: nil)
+            return
+        }
+        guard rewriter.readiness == .ready else {
+            deliver(text, rawText: rawText, styleName: nil, note: "\(rewriter.readinessMessage)，没有按「\(style.name)」改写")
+            return
+        }
+        rewrite(text, rawText: rawText, style: style)
+    }
 
+    private func rewrite(_ text: String, rawText: String?, style: WritingStyle) {
+        original = (text, rawText)
+        previewText = ""
+        phase = .rewriting
+        let token = sessionToken
+        rewriteTask = Task { [weak self, rewriter] in
+            do {
+                let output = try await rewriter.rewrite(text, instruction: style.prompt) { partial in
+                    guard let self, self.sessionToken == token, self.phase == .rewriting else { return }
+                    self.updatePreview(partial)
+                }
+                guard let self, self.sessionToken == token, self.phase == .rewriting else { return }
+                self.stopRewrite()
+                let result = ScriptSpacing.apply(output, insertSpaces: self.settings.spaceBetweenScripts)
+                if result.isEmpty {
+                    self.deliver(text, rawText: rawText, styleName: nil, note: "改写结果是空的")
+                } else {
+                    self.deliver(result, rawText: text, styleName: style.name, note: nil)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard let self, self.sessionToken == token, self.phase == .rewriting else { return }
+                self.stopRewrite()
+                self.deliver(text, rawText: rawText, styleName: nil, note: "改写没有完成：\(error.localizedDescription)")
+            }
+        }
+        rewriteWatchdog = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(90))
+            guard let self, !Task.isCancelled, self.sessionToken == token, self.phase == .rewriting else { return }
+            self.stopRewrite()
+            self.deliver(text, rawText: rawText, styleName: nil, note: "改写超时")
+        }
+    }
+
+    private func deliver(_ text: String, rawText: String?, styleName: String?, note: String?) {
+        fallbackNote = note
         let outcome = TextInserter.deliver(text, mode: settings.insertMode, restoreClipboard: settings.restoreClipboard)
         if settings.saveHistory {
             history.add(
                 text: text,
-                rawText: snapshot.debug?.pass1Draft,
+                rawText: rawText,
                 appName: targetAppName,
                 bundleID: targetBundleID,
-                duration: meter.elapsed
+                duration: meter.elapsed,
+                styleName: styleName
             )
         }
         switch outcome {
@@ -436,7 +529,7 @@ final class DictationController: ObservableObject {
             phase = .copied
         }
         playSound("Pop")
-        scheduleHide(after: 2.6)
+        scheduleHide(after: note == nil ? 2.6 : 5)
     }
 
     private func fail(_ failure: Failure) {

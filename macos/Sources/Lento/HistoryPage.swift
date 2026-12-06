@@ -53,8 +53,8 @@ struct HistoryPage: View {
                 Button("拷贝") {
                     copy(ids)
                 }
-                if ids.count == 1, let raw = entries(ids).first?.rawText {
-                    Button("拷贝原始识别") {
+                if ids.count == 1, let entry = entries(ids).first, let raw = entry.rawText {
+                    Button(entry.styleName == nil ? "拷贝原始识别" : "拷贝改写前的文字") {
                         TextInserter.copy(raw)
                     }
                 }
@@ -184,9 +184,9 @@ struct HistoryRow: View {
     }
 
     private var meta: String {
-        let duration = Formatters.spokenDuration(entry.duration)
-        guard let app = entry.appName, !app.isEmpty else { return duration }
-        return "\(app) · \(duration)"
+        [entry.appName, entry.styleName, Formatters.spokenDuration(entry.duration)]
+            .compactMap { $0?.isEmpty == false ? $0 : nil }
+            .joined(separator: " · ")
     }
 }
 

@@ -56,6 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         context.dictation.releaseModel()
         context.transcriber.stopAll()
+        context.rewriter.shutdown()
     }
 
     private static var launchedAsLoginItem: Bool {

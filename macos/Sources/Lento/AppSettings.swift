@@ -17,8 +17,24 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(microphoneUID, forKey: "microphoneUID") }
     }
 
-    @Published var outputStyle: OutputStyle {
-        didSet { defaults.set(outputStyle.rawValue, forKey: "outputStyle") }
+    @Published var style: StyleChoice {
+        didSet { defaults.set(style.rawValue, forKey: "outputStyle") }
+    }
+
+    @Published var rewriteProvider: RewriteProvider {
+        didSet { defaults.set(rewriteProvider.rawValue, forKey: "rewriteProvider") }
+    }
+
+    @Published var rewriteModel: RewriteModelItem {
+        didSet { defaults.set(rewriteModel.rawValue, forKey: "rewriteModel") }
+    }
+
+    @Published var remoteBaseURL: String {
+        didSet { defaults.set(remoteBaseURL, forKey: "remoteBaseURL") }
+    }
+
+    @Published var remoteModel: String {
+        didSet { defaults.set(remoteModel, forKey: "remoteModel") }
     }
 
     @Published var insertMode: InsertMode {
@@ -90,7 +106,11 @@ final class AppSettings: ObservableObject {
         triggerKey = TriggerKey(rawValue: defaults.string(forKey: "triggerKey") ?? "") ?? .rightOption
         doubleTapLock = defaults.bool(forKey: "doubleTapLock")
         microphoneUID = defaults.string(forKey: "microphoneUID")
-        outputStyle = OutputStyle(rawValue: defaults.string(forKey: "outputStyle") ?? "") ?? .lightClean
+        style = StyleChoice(rawValue: defaults.string(forKey: "outputStyle") ?? "") ?? .builtIn(.lightClean)
+        rewriteProvider = RewriteProvider(rawValue: defaults.string(forKey: "rewriteProvider") ?? "") ?? .local
+        rewriteModel = RewriteModelItem(rawValue: defaults.string(forKey: "rewriteModel") ?? "") ?? .large
+        remoteBaseURL = defaults.string(forKey: "remoteBaseURL") ?? ""
+        remoteModel = defaults.string(forKey: "remoteModel") ?? ""
         insertMode = InsertMode(rawValue: defaults.string(forKey: "insertMode") ?? "") ?? .paste
         spaceBetweenScripts = defaults.bool(forKey: "spaceBetweenScripts")
         livePreview = defaults.bool(forKey: "livePreview")

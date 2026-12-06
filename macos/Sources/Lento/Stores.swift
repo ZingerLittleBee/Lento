@@ -8,6 +8,7 @@ struct HistoryEntry: Codable, Identifiable, Hashable, Sendable {
     let appName: String?
     let bundleID: String?
     let duration: TimeInterval
+    let styleName: String?
 }
 
 enum JSONFile {
@@ -38,7 +39,7 @@ final class HistoryStore: ObservableObject {
         entries = JSONFile.load([HistoryEntry].self, from: fileURL) ?? []
     }
 
-    func add(text: String, rawText: String?, appName: String?, bundleID: String?, duration: TimeInterval) {
+    func add(text: String, rawText: String?, appName: String?, bundleID: String?, duration: TimeInterval, styleName: String?) {
         let raw = rawText.flatMap { $0 == text || $0.isEmpty ? nil : $0 }
         let entry = HistoryEntry(
             id: UUID(),
@@ -47,7 +48,8 @@ final class HistoryStore: ObservableObject {
             rawText: raw,
             appName: appName,
             bundleID: bundleID,
-            duration: duration
+            duration: duration,
+            styleName: styleName
         )
         entries.insert(entry, at: 0)
         save()

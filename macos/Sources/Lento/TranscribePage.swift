@@ -249,8 +249,11 @@ struct TranscriptView: View {
     let jobID: UUID
     @EnvironmentObject private var transcriber: FileTranscriber
     @EnvironmentObject private var navigation: Navigation
+    @EnvironmentObject private var styles: StyleStore
+    @EnvironmentObject private var rewriter: Rewriter
     @Environment(\.dismiss) private var dismiss
     @State private var copied = false
+    @State private var showsRewrite = false
 
     private var job: TranscriptJob? {
         transcriber.jobs.first { $0.id == jobID }
@@ -270,48 +273,119 @@ struct TranscriptView: View {
             }
             .onAppear {
                 navigation.detailTitle = job?.fileName
+                showsRewrite = job?.rewrite != nil
             }
             .onDisappear {
                 navigation.detailTitle = nil
+            }
+            .onChange(of: job?.rewrite == nil) { _, missing in
+                if missing {
+                    showsRewrite = false
+                }
             }
     }
 
     @ViewBuilder
     private var page: some View {
         if let job {
-            content(job)
-                .navigationSubtitle(summary(job))
-                .toolbar {
-                    ToolbarItemGroup {
-                        Button(copied ? "已拷贝" : "拷贝全文", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                            TextInserter.copy(job.fullText)
+            Group {
+                if showsRewrite, let rewrite = job.rewrite {
+                    RewriteView(job: job, rewrite: rewrite)
+                } else {
+                    content(job)
+                }
+            }
+            .navigationSubtitle(summary(job))
+            .toolbar {
+                if let rewrite = job.rewrite {
+                    ToolbarItem(placement: .principal) {
+                        Picker("显示", selection: $showsRewrite) {
+                            Text("原文").tag(false)
+                            Text(rewrite.styleName).tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .fixedSize()
+                    }
+                }
+                ToolbarItemGroup {
+                    rewriteMenu(job)
+                    Button(copied ? "已拷贝" : "拷贝全文", systemImage: copied ? "checkmark" : "doc.on.doc") {
+                        TextInserter.copy(visibleText(job))
+                        withAnimation(Motion.soft) {
+                            copied = true
+                        }
+                        Task {
+                            try? await Task.sleep(for: .seconds(1.4))
                             withAnimation(Motion.soft) {
-                                copied = true
-                            }
-                            Task {
-                                try? await Task.sleep(for: .seconds(1.4))
-                                withAnimation(Motion.soft) {
-                                    copied = false
-                                }
+                                copied = false
                             }
                         }
-                        .contentTransition(.symbolEffect(.replace))
-                        .disabled(job.segments.isEmpty)
-                        .help("拷贝全文")
-                        Menu("导出", systemImage: "square.and.arrow.up") {
+                    }
+                    .contentTransition(.symbolEffect(.replace))
+                    .disabled(visibleText(job).isEmpty)
+                    .help("拷贝全文")
+                    Menu("导出", systemImage: "square.and.arrow.up") {
+                        if showsRewrite, job.rewrite != nil {
+                            ForEach([TranscriptFormat.txt, .md]) { format in
+                                Button(format.title) {
+                                    transcriber.exportRewrite(job, as: format)
+                                }
+                            }
+                        } else {
                             ForEach(TranscriptFormat.allCases) { format in
                                 Button(format.title) {
                                     transcriber.export(job, as: format)
                                 }
                             }
                         }
-                        .disabled(job.segments.isEmpty)
-                        .help("导出")
                     }
+                    .disabled(visibleText(job).isEmpty)
+                    .help("导出")
                 }
+            }
         } else {
             ContentUnavailableView("这个文件已移除", systemImage: "doc")
         }
+    }
+
+    private func rewriteMenu(_ job: TranscriptJob) -> some View {
+        Menu("改写", systemImage: "wand.and.stars") {
+            if rewriter.readiness != .ready {
+                Button("先准备改写模型…") {
+                    navigation.openSettings?(.model)
+                }
+                Divider()
+            }
+            ForEach(styles.styles) { style in
+                Button(style.name) {
+                    transcriber.rewrite(job.id, with: style)
+                    withAnimation(Motion.soft) {
+                        showsRewrite = true
+                    }
+                }
+                .disabled(rewriter.readiness != .ready)
+            }
+            if !styles.styles.isEmpty {
+                Divider()
+            }
+            Button(styles.styles.isEmpty ? "新建风格…" : "管理风格…") {
+                navigation.openSettings?(.styles)
+            }
+            if job.rewrite != nil {
+                Button("移除改写结果", role: .destructive) {
+                    transcriber.discardRewrite(job.id)
+                }
+            }
+        }
+        .disabled(job.segments.isEmpty || job.isActive)
+        .help("按自定义风格改写全文")
+    }
+
+    private func visibleText(_ job: TranscriptJob) -> String {
+        if showsRewrite, let rewrite = job.rewrite {
+            return rewrite.status == .running ? "" : rewrite.text
+        }
+        return job.fullText
     }
 
     @ViewBuilder
@@ -388,6 +462,85 @@ struct TranscriptView: View {
             parts.append("转写中 \(Int((job.progress * 100).rounded()))%")
         }
         return parts.joined(separator: " · ")
+    }
+}
+
+struct RewriteView: View {
+    let job: TranscriptJob
+    let rewrite: TranscriptRewrite
+    @EnvironmentObject private var transcriber: FileTranscriber
+    @EnvironmentObject private var styles: StyleStore
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                status
+                if !rewrite.text.isEmpty {
+                    Text(rewrite.text)
+                        .lineSpacing(4)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .frame(maxWidth: 720, alignment: .leading)
+            .padding(.horizontal, 28)
+            .padding(.vertical, 22)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .animation(Motion.soft, value: rewrite.status)
+    }
+
+    @ViewBuilder
+    private var status: some View {
+        switch rewrite.status {
+        case .running:
+            HStack(spacing: 10) {
+                ProgressView()
+                    .controlSize(.small)
+                Text(progress)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .contentTransition(.numericText())
+                Spacer(minLength: 12)
+                Button("停止") {
+                    transcriber.cancelRewrite(job.id)
+                }
+            }
+            .transition(.blurReplace)
+        case .failed:
+            HStack(spacing: 10) {
+                Label(rewrite.error ?? "改写失败", systemImage: "exclamationmark.triangle.fill")
+                    .symbolRenderingMode(.multicolor)
+                    .lineLimit(2)
+                Spacer(minLength: 12)
+                retry
+            }
+            .transition(.blurReplace)
+        case .cancelled:
+            HStack(spacing: 10) {
+                Text(rewrite.completed > 0 ? "已停止，改写了 \(rewrite.completed) / \(rewrite.total) 段" : "已停止")
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 12)
+                retry
+            }
+            .transition(.blurReplace)
+        case .done:
+            EmptyView()
+        }
+    }
+
+    private var progress: String {
+        guard rewrite.total > 1 else { return "正在按「\(rewrite.styleName)」改写" }
+        return "正在按「\(rewrite.styleName)」改写 · 第 \(min(rewrite.completed + 1, rewrite.total)) / \(rewrite.total) 段"
+    }
+
+    private var retry: some View {
+        Button("重新改写") {
+            if let style = styles.style(rewrite.styleID) {
+                transcriber.rewrite(job.id, with: style)
+            }
+        }
+        .disabled(styles.style(rewrite.styleID) == nil)
     }
 }
 

@@ -12,6 +12,7 @@ extern "C" {
 typedef struct LentoVoice LentoVoice;
 
 int32_t lento_worker_main(uint64_t idle_timeout_secs);
+int32_t lento_rewrite_worker_main(uint64_t idle_timeout_secs);
 
 LentoVoice *lento_voice_new(void);
 void lento_voice_free(LentoVoice *voice);

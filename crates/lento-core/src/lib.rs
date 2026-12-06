@@ -10,6 +10,8 @@ use chime_voice::{
     run_stdio_worker,
 };
 
+mod rewrite;
+
 #[derive(Debug, Default)]
 pub struct LentoVoice {
     coordinator: VoiceCoordinator,
@@ -56,6 +58,16 @@ pub extern "C" fn lento_worker_main(idle_timeout_secs: u64) -> i32 {
         Ok(Ok(())) => 0,
         Ok(Err(_)) | Err(_) => 1,
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lento_rewrite_worker_main(idle_timeout_secs: u64) -> i32 {
+    let secs = if idle_timeout_secs == 0 {
+        DEFAULT_IDLE_EXIT_SECS
+    } else {
+        idle_timeout_secs
+    };
+    catch_unwind(|| rewrite::run(Duration::from_secs(secs))).unwrap_or(1)
 }
 
 #[unsafe(no_mangle)]

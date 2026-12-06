@@ -6,6 +6,7 @@ enum SettingsTab: Int, CaseIterable {
     case general
     case dictation
     case output
+    case styles
     case model
 
     static let width: CGFloat = 520
@@ -15,6 +16,7 @@ enum SettingsTab: Int, CaseIterable {
         case .general: "通用"
         case .dictation: "听写"
         case .output: "输出"
+        case .styles: "风格"
         case .model: "模型"
         }
     }
@@ -24,6 +26,7 @@ enum SettingsTab: Int, CaseIterable {
         case .general: "gearshape"
         case .dictation: "mic"
         case .output: "text.cursor"
+        case .styles: "wand.and.stars"
         case .model: "cpu"
         }
     }
@@ -132,6 +135,8 @@ struct SettingsPage: View {
                 DictationSettings()
             case .output:
                 OutputSettings()
+            case .styles:
+                StyleSettings()
             case .model:
                 ModelSettings()
             }
@@ -445,33 +450,44 @@ struct InputLevelMeter: NSViewRepresentable {
 struct OutputSettings: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var models: ModelManager
+    @EnvironmentObject private var styles: StyleStore
+    @EnvironmentObject private var rewriter: Rewriter
     @EnvironmentObject private var navigation: Navigation
 
     private var needsPolisher: Bool {
-        settings.outputStyle == .writtenPolish && !models.installed.contains(.editTagger)
+        settings.style == .builtIn(.writtenPolish) && !models.installed.contains(.editTagger)
+    }
+
+    private var needsRewriter: Bool {
+        styles.custom(for: settings.style) != nil && rewriter.readiness != .ready
     }
 
     var body: some View {
         SettingsForm {
             Section {
-                Picker("风格", selection: $settings.outputStyle) {
-                    ForEach(OutputStyle.allCases) { style in
-                        Text(style.title).tag(style)
-                    }
+                Picker(selection: $settings.style) {
+                    styleOptions(styles.styles)
+                } label: {
+                    Text("默认风格")
+                    Text("没有按 App 单独设置时都用它")
                 }
-                .pickerStyle(.segmented)
                 ZStack(alignment: .topLeading) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(settings.outputStyle.example)
-                            .foregroundStyle(.secondary)
-                        Text(settings.outputStyle.caption)
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                    }
-                    .id(settings.outputStyle)
-                    .transition(.blurReplace)
+                    stylePreview
+                        .id(settings.style)
+                        .transition(.blurReplace)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                if needsRewriter {
+                    LabeledContent {
+                        Button("去设置") {
+                            navigation.openSettings?(.model)
+                        }
+                    } label: {
+                        Text("需要改写模型")
+                        Text("\(rewriter.readinessMessage)，现在会插入未改写的文字")
+                    }
+                    .transition(.opacity)
+                }
                 if needsPolisher {
                     LabeledContent {
                         Button("去下载") {
@@ -484,7 +500,7 @@ struct OutputSettings: View {
                     .transition(.opacity)
                 }
             }
-            .animation(Motion.soft, value: settings.outputStyle)
+            .animation(Motion.soft, value: settings.style)
             Section {
                 Picker(selection: $settings.insertMode) {
                     ForEach(InsertMode.allCases) { mode in
@@ -503,6 +519,41 @@ struct OutputSettings: View {
                     Text("不覆盖你之前复制的内容")
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var stylePreview: some View {
+        if case let .builtIn(style) = settings.style {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(style.example)
+                    .foregroundStyle(.secondary)
+                Text(style.caption)
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+        } else if let custom = styles.custom(for: settings.style) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(custom.prompt)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+                Text("听写结束后按这段要求改写")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+    }
+}
+
+@ViewBuilder
+func styleOptions(_ custom: [WritingStyle]) -> some View {
+    ForEach(OutputStyle.allCases) { style in
+        Text(style.title).tag(StyleChoice.builtIn(style))
+    }
+    if !custom.isEmpty {
+        Divider()
+        ForEach(custom) { style in
+            Text(style.name).tag(StyleChoice.custom(style.id))
         }
     }
 }
@@ -545,11 +596,12 @@ struct ModelSettings: View {
                     }
                 }
             } header: {
-                Text("模型")
+                Text("语音模型")
             } footer: {
-                Text("声音和文字都只在这台 Mac 上处理，不会上传。已用空间 \(Formatters.megabytes(models.diskUsage))。")
+                Text("声音只在这台 Mac 上识别，不会上传。已用空间 \(Formatters.megabytes(models.diskUsage))。")
                     .formFooter()
             }
+            RewriteEngineSection()
             Section("存储") {
                 LabeledContent("模型位置") {
                     HStack(spacing: 6) {
@@ -679,7 +731,7 @@ struct ModelRow: View {
         ZStack(alignment: .trailing) {
             if let download = models.downloads[item] {
                 HStack(spacing: 8) {
-                    Text(progressText(download))
+                    Text(download.label)
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                         .contentTransition(.numericText())
@@ -725,9 +777,12 @@ struct ModelRow: View {
         }
     }
 
-    private func progressText(_ state: DownloadState) -> String {
-        switch state.stage {
-        case .downloading: "\(Int((state.fraction * 100).rounded()))%"
+}
+
+extension DownloadState {
+    var label: String {
+        switch stage {
+        case .downloading: "\(Int((fraction * 100).rounded()))%"
         case .verifying: "正在校验"
         case .unpacking: "正在解压"
         }

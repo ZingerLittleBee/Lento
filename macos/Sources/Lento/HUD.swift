@@ -116,6 +116,8 @@ final class HUDModel: ObservableObject {
     @Published private(set) var levels: [CGFloat] = Array(repeating: 0, count: 5)
     @Published private(set) var timer = Formatters.clock(0)
     @Published private(set) var locked = false
+    @Published private(set) var styleName: String?
+    @Published private(set) var note: String?
 
     var capsuleBounds: CGRect = .zero
 
@@ -154,11 +156,23 @@ final class HUDModel: ObservableObject {
                 self?.applyElapsed(value)
             }
             .store(in: &cancellables)
+        dictation.$styleName
+            .removeDuplicates()
+            .sink { [weak self] value in
+                self?.styleName = value
+            }
+            .store(in: &cancellables)
+        dictation.$fallbackNote
+            .removeDuplicates()
+            .sink { [weak self] value in
+                self?.note = value
+            }
+            .store(in: &cancellables)
     }
 
     var isInteractive: Bool {
         switch stage {
-        case .inserted:
+        case .inserted, .rewriting:
             true
         case let .failed(failure):
             failure.action != nil
@@ -174,7 +188,7 @@ final class HUDModel: ObservableObject {
     }
 
     func opacity(for id: Int) -> Double {
-        guard stage?.isCapturing == true else { return 1 }
+        guard stage?.isCapturing == true || stage == .rewriting else { return 1 }
         switch lastTokenID - id {
         case 0: return 0.4
         case 1: return 0.7
@@ -373,13 +387,20 @@ struct CapsuleBody: View {
                     TokenFlow(model: model)
                         .transition(.blurReplace)
                 } else {
-                    StatusLine(timer: model.timer, stage: stage, dictation: dictation)
+                    StatusLine(model: model, stage: stage, dictation: dictation)
                         .transition(.blurReplace)
                 }
             }
             if model.locked, stage.isCapturing {
                 Button("完成") {
                     dictation.finish()
+                }
+                .buttonStyle(HUDActionStyle())
+                .frame(height: showsText ? TokenLayout.lineHeight : 20)
+                .transition(.blurReplace)
+            } else if stage == .rewriting {
+                Button("用原文") {
+                    dictation.skipRewrite()
                 }
                 .buttonStyle(HUDActionStyle())
                 .frame(height: showsText ? TokenLayout.lineHeight : 20)
@@ -463,6 +484,12 @@ struct LeadGlyph: View {
             case .waking, .listening, .finishing:
                 LevelBars(levels: levels)
                     .transition(.blurReplace)
+            case .rewriting:
+                Image(systemName: "wand.and.stars")
+                    .fontWeight(.medium)
+                    .foregroundStyle(.tint)
+                    .symbolEffect(.pulse.byLayer, isActive: !Motion.reduce)
+                    .transition(.blurReplace)
             case .inserted:
                 DrawnCheckmark()
             case .copied:
@@ -509,7 +536,7 @@ struct DrawnCheckmark: View {
 }
 
 struct StatusLine: View {
-    let timer: String
+    @ObservedObject var model: HUDModel
     let stage: HUDModel.Stage
     let dictation: DictationController
 
@@ -526,27 +553,42 @@ struct StatusLine: View {
             case .listening:
                 HStack(spacing: 8) {
                     Text("正在听")
-                    Text(timer)
+                    Text(model.timer)
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                         .contentTransition(.numericText())
+                    if let styleName = model.styleName {
+                        StyleTag(name: styleName)
+                    }
                 }
                 .transition(.blurReplace)
             case .finishing:
                 Text("整理中")
                     .transition(.blurReplace)
-            case .inserted:
-                HStack(spacing: 12) {
-                    Text("已插入")
-                    Button("撤销") {
-                        dictation.undoInsertion()
+            case .rewriting:
+                HStack(spacing: 8) {
+                    Text("改写中")
+                    if let styleName = model.styleName {
+                        StyleTag(name: styleName)
                     }
-                    .buttonStyle(HUDActionStyle())
+                }
+                .transition(.blurReplace)
+            case .inserted:
+                NoteLine(note: model.note) {
+                    HStack(spacing: 12) {
+                        Text(model.note == nil ? "已插入" : "已插入原文")
+                        Button("撤销") {
+                            dictation.undoInsertion()
+                        }
+                        .buttonStyle(HUDActionStyle())
+                    }
                 }
                 .transition(.blurReplace)
             case .copied:
-                Text("已复制到剪贴板")
-                    .transition(.blurReplace)
+                NoteLine(note: model.note) {
+                    Text(model.note == nil ? "已复制到剪贴板" : "已把原文复制到剪贴板")
+                }
+                .transition(.blurReplace)
             case .undone:
                 Text("已撤销")
                     .transition(.blurReplace)
@@ -569,6 +611,48 @@ struct StatusLine: View {
     }
 }
 
+struct StyleTag: View {
+    let name: String
+
+    var body: some View {
+        Text(name)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(.quaternary, in: .capsule)
+    }
+}
+
+struct NoteLine<Title: View>: View {
+    let note: String?
+    @ViewBuilder let title: Title
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            title
+                .frame(height: 20)
+            if let note {
+                DetailText(text: note)
+            }
+        }
+    }
+}
+
+struct DetailText: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 12))
+            .foregroundStyle(.secondary)
+            .lineLimit(3)
+            .frame(width: min(TokenLayout.width(of: text, size: 12), 380), alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 struct FailureLine: View {
     let failure: DictationController.Failure
     let dictation: DictationController
@@ -586,12 +670,7 @@ struct FailureLine: View {
             }
             .frame(height: 20)
             if let detail = failure.detail {
-                Text(detail)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(3)
-                    .frame(width: min(TokenLayout.width(of: detail, size: 12), 380), alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
+                DetailText(text: detail)
             }
         }
     }

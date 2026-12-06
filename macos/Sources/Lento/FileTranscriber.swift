@@ -8,6 +8,23 @@ struct TranscriptSegment: Codable, Hashable, Sendable {
     let text: String
 }
 
+struct TranscriptRewrite: Codable, Sendable {
+    enum Status: String, Codable, Sendable {
+        case running
+        case done
+        case failed
+        case cancelled
+    }
+
+    let styleID: UUID
+    let styleName: String
+    var text: String
+    var status: Status
+    var completed: Int
+    var total: Int
+    var error: String?
+}
+
 struct TranscriptJob: Codable, Identifiable, Sendable {
     enum Status: String, Codable, Sendable {
         case queued
@@ -26,6 +43,7 @@ struct TranscriptJob: Codable, Identifiable, Sendable {
     var duration: TimeInterval
     var segments: [TranscriptSegment]
     var error: String?
+    var rewrite: TranscriptRewrite?
 
     var fullText: String {
         segments.map(\.text).joined(separator: "\n\n")
@@ -335,18 +353,27 @@ final class FileTranscriber: ObservableObject {
     private let settings: AppSettings
     private let models: ModelManager
     private let vocabulary: VocabularyStore
+    private let rewriter: Rewriter
     private let engine = VoiceEngine()
     private let fileURL = AppPaths.supportDirectory.appendingPathComponent("transcripts.json")
     private var runningTask: Task<Void, Never>?
     private var runningJobID: UUID?
+    private var rewriteTasks: [UUID: Task<Void, Never>] = [:]
+    private var rewriteRuns: [UUID: UUID] = [:]
 
-    init(settings: AppSettings, models: ModelManager, vocabulary: VocabularyStore) {
+    init(settings: AppSettings, models: ModelManager, vocabulary: VocabularyStore, rewriter: Rewriter) {
         self.settings = settings
         self.models = models
         self.vocabulary = vocabulary
+        self.rewriter = rewriter
         var stored = JSONFile.load([TranscriptJob].self, from: fileURL) ?? []
-        for index in stored.indices where stored[index].isActive {
-            stored[index].status = .cancelled
+        for index in stored.indices {
+            if stored[index].isActive {
+                stored[index].status = .cancelled
+            }
+            if stored[index].rewrite?.status == .running {
+                stored[index].rewrite?.status = .cancelled
+            }
         }
         jobs = stored
     }
@@ -392,20 +419,119 @@ final class FileTranscriber: ObservableObject {
         if runningJobID == id {
             runningTask?.cancel()
         }
+        forgetRewrite(id)
         jobs.removeAll { $0.id == id }
         save()
     }
 
     func retry(_ id: UUID) {
+        forgetRewrite(id)
         update(id) { job in
             guard !job.isActive else { return }
             job.status = .queued
             job.progress = 0
             job.segments = []
             job.error = nil
+            job.rewrite = nil
         }
         save()
         startNextIfIdle()
+    }
+
+    func rewrite(_ id: UUID, with style: WritingStyle) {
+        guard let job = jobs.first(where: { $0.id == id }), !job.segments.isEmpty else { return }
+        forgetRewrite(id)
+        let run = UUID()
+        rewriteRuns[id] = run
+        let chunks = Self.chunks(job.segments.map(\.text), limit: rewriter.chunkLimit)
+        update(id) { job in
+            job.rewrite = TranscriptRewrite(
+                styleID: style.id,
+                styleName: style.name,
+                text: "",
+                status: .running,
+                completed: 0,
+                total: chunks.count,
+                error: nil
+            )
+        }
+        save()
+        rewriteTasks[id] = Task { [weak self, rewriter] in
+            var finished: [String] = []
+            var status = TranscriptRewrite.Status.done
+            var failure: String?
+            do {
+                for chunk in chunks {
+                    let output = try await rewriter.rewrite(chunk, instruction: style.prompt) { partial in
+                        guard let self, self.rewriteRuns[id] == run else { return }
+                        self.update(id) { job in
+                            job.rewrite?.text = (finished + [partial]).joined(separator: "\n\n")
+                        }
+                    }
+                    finished.append(output)
+                    guard let self, self.rewriteRuns[id] == run else { return }
+                    self.update(id) { job in
+                        job.rewrite?.text = finished.joined(separator: "\n\n")
+                        job.rewrite?.completed = finished.count
+                    }
+                }
+            } catch is CancellationError {
+                status = .cancelled
+            } catch {
+                status = .failed
+                failure = error.localizedDescription
+            }
+            guard let self, self.rewriteRuns[id] == run else { return }
+            self.update(id) { job in
+                job.rewrite?.text = finished.joined(separator: "\n\n")
+                job.rewrite?.status = status
+                job.rewrite?.error = failure
+            }
+            self.rewriteTasks[id] = nil
+            self.rewriteRuns[id] = nil
+            self.save()
+        }
+    }
+
+    func cancelRewrite(_ id: UUID) {
+        rewriteTasks[id]?.cancel()
+    }
+
+    func discardRewrite(_ id: UUID) {
+        forgetRewrite(id)
+        update(id) { $0.rewrite = nil }
+        save()
+    }
+
+    private func forgetRewrite(_ id: UUID) {
+        rewriteTasks.removeValue(forKey: id)?.cancel()
+        rewriteRuns[id] = nil
+    }
+
+    func exportRewrite(_ job: TranscriptJob, as format: TranscriptFormat) {
+        guard let rewrite = job.rewrite, !rewrite.text.isEmpty else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [format.contentType]
+        let stem = (job.fileName as NSString).deletingPathExtension
+        panel.nameFieldStringValue = "\(stem)（\(rewrite.styleName)）.\(format.rawValue)"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        try? (rewrite.text + "\n").write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    private static func chunks(_ texts: [String], limit: Int) -> [String] {
+        var chunks: [String] = []
+        var current = ""
+        for text in texts where !text.isEmpty {
+            if !current.isEmpty, current.count + text.count > limit {
+                chunks.append(current)
+                current = ""
+            }
+            current = current.isEmpty ? text : "\(current)\n\n\(text)"
+        }
+        if !current.isEmpty {
+            chunks.append(current)
+        }
+        return chunks
     }
 
     func export(_ job: TranscriptJob, as format: TranscriptFormat) {
@@ -419,6 +545,7 @@ final class FileTranscriber: ObservableObject {
 
     func stopAll() {
         runningTask?.cancel()
+        rewriteTasks.values.forEach { $0.cancel() }
         engine.shutdown()
     }
 
@@ -451,7 +578,7 @@ final class FileTranscriber: ObservableObject {
             modelDirectory: modelDirectory,
             prompt: vocabulary.prompt,
             corrector: vocabulary.corrector,
-            style: settings.outputStyle,
+            style: settings.style.engineStyle,
             insertSpaces: settings.spaceBetweenScripts
         )
         runningTask = Task { [weak self, engine] in
