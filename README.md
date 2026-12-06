@@ -59,7 +59,7 @@ The app starts the recognition worker as a subprocess of itself (`Lento --voice-
 
 ## Releasing
 
-Releases are cut locally with `make publish`, because the build is signed with a Developer ID certificate and notarized with credentials from the login keychain.
+Releases are built by GitHub Actions. `make publish` cuts the version locally, pushes the release commit and an annotated `vX.Y.Z` tag, then waits for the [release workflow](.github/workflows/release.yml) and checks the result.
 
 ```sh
 make publish DRY_RUN=1        # print the plan and run the checks
@@ -70,13 +70,26 @@ make publish YES=1            # skip the confirmation prompt
 
 Every change is recorded under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) as it lands. Publishing renames that section to the new version and uses it verbatim as the release notes, both on GitHub and in the update window. The version is declared in `macos/Resources/Info.plist` (`CFBundleShortVersionString` and `CFBundleVersion`, which are kept equal) and in the workspace `Cargo.toml`.
 
-The script then builds the app, packages `Lento-X.Y.Z.dmg`, notarizes and staples it, signs it for Sparkle, writes `appcast.xml`, pushes the release commit and an annotated `vX.Y.Z` tag, and creates the GitHub release with both files. The app reads its update feed from `https://github.com/ZingerLittleBee/Lento/releases/latest/download/appcast.xml`, so the newest release is always the one offered.
+The tag push starts the workflow. It builds the app on a GitHub-hosted macOS runner, signs it with the Developer ID certificate from a temporary keychain, notarizes and staples both `Lento.app` and `Lento-X.Y.Z.dmg`, signs the DMG for Sparkle, writes `appcast.xml`, and creates the GitHub release with both files. The app reads its update feed from `https://github.com/ZingerLittleBee/Lento/releases/latest/download/appcast.xml`, so the newest release is always the one offered.
 
-One-time setup on the release Mac:
+Running the workflow by hand (`gh workflow run release.yml`) does the same signed and notarized build from `main` with the `[Unreleased]` notes and keeps the DMG and appcast as a workflow artifact without publishing anything.
 
-- A **Developer ID Application** certificate in the login keychain. Set `RELEASE_IDENTITY` to a SHA-1 hash to pick one when there are several.
-- A notarytool profile, created with `xcrun notarytool store-credentials`, whose name is exported as `NOTARY_PROFILE`.
-- The Sparkle EdDSA private key in the login keychain, matching `SUPublicEDKey` in `Info.plist`. Sparkle's tools live in `macos/.build/artifacts/sparkle/Sparkle/bin` after `make app`. Back the key up with `generate_keys -x <file>` and restore it on another Mac with `generate_keys -f <file>`. Without it, installed copies can no longer be updated. Set `SPARKLE_KEY_ACCOUNT` if the key is stored under an account other than `ed25519`.
+The workflow reads its credentials from the `release` environment, which only `v*` tags and `main` can deploy to:
+
+| Secret | Contents |
+| --- | --- |
+| `DEVELOPER_ID_P12_BASE64` | The Developer ID Application certificate and private key as a base64 PKCS#12 file |
+| `DEVELOPER_ID_P12_PASSWORD` | The password of that file |
+| `ASC_API_KEY_P8` | An App Store Connect API key (Developer role) used by `notarytool` |
+| `SPARKLE_ED_PRIVATE_KEY` | The Sparkle EdDSA private key, as exported by `generate_keys -x` |
+
+| Variable | Contents |
+| --- | --- |
+| `DEVELOPER_ID_SHA1` | The SHA-1 fingerprint of the Developer ID identity |
+| `ASC_API_KEY_ID`, `ASC_API_ISSUER_ID` | The key ID and issuer ID of the API key |
+| `SPARKLE_PUBLIC_ED_KEY` | The public key, equal to `SUPublicEDKey` in `Info.plist` |
+
+Keep a backup of the Sparkle private key. Without it, installed copies can no longer be updated.
 
 ## Credits
 

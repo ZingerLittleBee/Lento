@@ -7,10 +7,12 @@ cd "$ROOT"
 CHANGELOG="CHANGELOG.md"
 INFO_PLIST="macos/Resources/Info.plist"
 CARGO_TOML="Cargo.toml"
-SPARKLE_BIN="macos/.build/artifacts/sparkle/Sparkle/bin"
-SPARKLE_ACCOUNT="${SPARKLE_KEY_ACCOUNT:-ed25519}"
-APP="dist/Lento.app"
+WORKFLOW=".github/workflows/release.yml"
+ENVIRONMENT="release"
+SECRETS=(ASC_API_KEY_P8 DEVELOPER_ID_P12_BASE64 DEVELOPER_ID_P12_PASSWORD SPARKLE_ED_PRIVATE_KEY)
+VARIABLES=(ASC_API_KEY_ID ASC_API_ISSUER_ID DEVELOPER_ID_SHA1 SPARKLE_PUBLIC_ED_KEY)
 STAGE="preflight"
+RUN_ID=""
 
 fail() {
     printf 'publish: %s\n' "$*" >&2
@@ -32,10 +34,17 @@ on_exit() {
             printf '\npublish: stopped before anything was pushed. The release commit %s is local only; undo it with: git reset --hard HEAD~1\n' "$(git rev-parse --short HEAD)" >&2
             ;;
         pushed)
-            printf '\npublish: the release commit is on origin/%s but %s was not tagged. Tag it with: git tag -a %s -m "Lento %s" && git push origin %s, then create the release.\n' "$BRANCH" "$TAG_NAME" "$TAG_NAME" "$NEW" "$TAG_NAME" >&2
+            printf '\npublish: the release commit is on origin/%s but %s was not tagged. Tag it with: git tag -a %s -m "Lento %s" && git push origin %s\n' "$BRANCH" "$TAG_NAME" "$TAG_NAME" "$NEW" "$TAG_NAME" >&2
             ;;
         tagged)
-            printf '\npublish: %s is pushed but the release is incomplete. Finish with: gh release create %s %s dist/appcast.xml --repo %s --title "Lento %s" --notes-file %s --verify-tag\n' "$TAG_NAME" "$TAG_NAME" "$DMG" "$REPO" "$NEW" "$NOTES_FILE" >&2
+            if [ -n "$RUN_ID" ]; then
+                printf '\npublish: %s is pushed but its release workflow did not succeed: https://github.com/%s/actions/runs/%s\nAfter fixing the cause, rerun it with: gh run rerun %s --failed --repo %s\nIf the fix needs a code change, release it as the next patch version instead of moving the tag.\n' "$TAG_NAME" "$REPO" "$RUN_ID" "$RUN_ID" "$REPO" >&2
+            else
+                printf '\npublish: %s is pushed but no release workflow run was found for it. Check https://github.com/%s/actions\n' "$TAG_NAME" "$REPO" >&2
+            fi
+            ;;
+        built)
+            printf '\npublish: the release workflow for %s succeeded but the release did not verify. Inspect it with: gh release view %s --repo %s\n' "$TAG_NAME" "$TAG_NAME" "$REPO" >&2
             ;;
     esac
 }
@@ -55,7 +64,13 @@ section_body() {
         }' "$CHANGELOG"
 }
 
-for tool in git gh xcrun hdiutil plutil perl cargo swift codesign curl; do
+contains() {
+    local needle="$1"
+    shift
+    printf '%s\n' "$@" | grep -qx -- "$needle"
+}
+
+for tool in git gh plutil perl cargo curl; do
     command -v "$tool" >/dev/null || fail "missing tool: $tool"
 done
 [ -f "$CHANGELOG" ] || fail "$CHANGELOG is missing"
@@ -82,8 +97,6 @@ if [ -n "$LAST_HEADING" ]; then
         || fail "$NEW is not newer than $LAST_HEADING"
 fi
 TAG_NAME="v$NEW"
-DMG="dist/Lento-$NEW.dmg"
-NOTES_FILE="dist/release-notes-$NEW.md"
 
 PLIST_VERSION="$(plutil -extract CFBundleShortVersionString raw "$INFO_PLIST")"
 CARGO_VERSION="$(awk '/^\[workspace\.package\]/ { on = 1; next } /^\[/ { on = 0 } on && /^version = / { gsub(/"/, "", $3); print $3; exit }' "$CARGO_TOML")"
@@ -94,6 +107,7 @@ problems=()
 [ "$(git rev-parse --abbrev-ref HEAD)" = "$BRANCH" ] || problems+=("not on the default branch $BRANCH")
 [ -n "$NOTES" ] || problems+=("[Unreleased] in $CHANGELOG is empty, so there is nothing to release")
 [[ "$NOTES" != *"]]>"* ]] || problems+=("the release notes contain ]]>, which cannot be embedded in the appcast")
+[ -f "$WORKFLOW" ] || problems+=("$WORKFLOW is missing")
 if git rev-parse -q --verify "refs/tags/$TAG_NAME" >/dev/null; then
     problems+=("tag $TAG_NAME already exists locally")
 fi
@@ -104,26 +118,26 @@ git fetch -q origin "$BRANCH"
 BEHIND="$(git rev-list --count "HEAD..origin/$BRANCH")"
 AHEAD="$(git rev-list --count "origin/$BRANCH..HEAD")"
 [ "$BEHIND" -eq 0 ] || problems+=("$BRANCH is $BEHIND commits behind origin/$BRANCH")
-gh auth status >/dev/null 2>&1 || problems+=("gh is not authenticated")
 
-IDENTITY="${RELEASE_IDENTITY:-$(security find-identity -v -p codesigning | awk '/"Developer ID Application/ { print $2; exit }')}"
-IDENTITY_NAME="$(security find-identity -v -p codesigning | awk -v id="$IDENTITY" '$2 == id { sub(/^[^"]*"/, ""); sub(/"$/, ""); print; exit }')"
-[ -n "$IDENTITY_NAME" ] || problems+=("no Developer ID Application identity in the keychain (set RELEASE_IDENTITY to choose one)")
-
-if [ -z "${NOTARY_PROFILE:-}" ]; then
-    problems+=("NOTARY_PROFILE is not set; create a profile with xcrun notarytool store-credentials")
-elif ! xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1; then
-    problems+=("the notarytool profile $NOTARY_PROFILE does not work")
-fi
-
-[ -x "$SPARKLE_BIN/sign_update" ] || (cd macos && swift package resolve >/dev/null)
-PUBLIC_KEY="$(plutil -extract SUPublicEDKey raw "$INFO_PLIST" 2>/dev/null || true)"
-if [ ! -x "$SPARKLE_BIN/sign_update" ]; then
-    problems+=("Sparkle's tools are missing from $SPARKLE_BIN")
-elif [ -z "$PUBLIC_KEY" ]; then
-    problems+=("SUPublicEDKey is missing from $INFO_PLIST")
-elif [ "$("$SPARKLE_BIN/generate_keys" --account "$SPARKLE_ACCOUNT" -p 2>/dev/null || true)" != "$PUBLIC_KEY" ]; then
-    problems+=("the Sparkle key in the keychain (account $SPARKLE_ACCOUNT) does not match SUPublicEDKey")
+if ! gh auth status >/dev/null 2>&1; then
+    problems+=("gh is not authenticated")
+elif ! gh api "repos/$REPO/environments/$ENVIRONMENT" >/dev/null 2>&1; then
+    problems+=("the GitHub environment $ENVIRONMENT does not exist on $REPO")
+else
+    SECRET_NAMES=()
+    while IFS= read -r name; do SECRET_NAMES+=("$name"); done < <(gh secret list --repo "$REPO" --env "$ENVIRONMENT" --json name -q '.[].name')
+    for name in "${SECRETS[@]}"; do
+        contains "$name" "${SECRET_NAMES[@]+"${SECRET_NAMES[@]}"}" || problems+=("secret $name is not set in the $ENVIRONMENT environment")
+    done
+    VARIABLE_NAMES=()
+    while IFS= read -r name; do VARIABLE_NAMES+=("$name"); done < <(gh variable list --repo "$REPO" --env "$ENVIRONMENT" --json name -q '.[].name')
+    for name in "${VARIABLES[@]}"; do
+        contains "$name" "${VARIABLE_NAMES[@]+"${VARIABLE_NAMES[@]}"}" || problems+=("variable $name is not set in the $ENVIRONMENT environment")
+    done
+    if contains SPARKLE_PUBLIC_ED_KEY "${VARIABLE_NAMES[@]+"${VARIABLE_NAMES[@]}"}" \
+        && [ "$(gh variable get SPARKLE_PUBLIC_ED_KEY --repo "$REPO" --env "$ENVIRONMENT")" != "$(plutil -extract SUPublicEDKey raw "$INFO_PLIST")" ]; then
+        problems+=("SPARKLE_PUBLIC_ED_KEY in the $ENVIRONMENT environment differs from SUPublicEDKey in $INFO_PLIST")
+    fi
 fi
 
 if [ -n "$LAST_HEADING" ]; then
@@ -145,13 +159,10 @@ Publish $TAG_NAME  ($BUMP)
   Cargo.lock                     regenerate via \`cargo update --workspace\`
 
   commit      chore: release $TAG_NAME
-  build       make app, signed with ${IDENTITY_NAME:-?}
-  package     $DMG, notarized with profile ${NOTARY_PROFILE:-?} and stapled
-  sign        Sparkle EdDSA signature (keychain account $SPARKLE_ACCOUNT)
   push        origin $BRANCH  ($PUSHING)
   tag         $TAG_NAME (annotated) -> origin
-  release     GitHub release $TAG_NAME on $REPO with Lento-$NEW.dmg and appcast.xml
-  feed        $FEED_URL
+  release     GitHub Actions ($WORKFLOW): build, sign, notarize, publish Lento-$NEW.dmg and appcast.xml
+  verify      wait for the workflow, then check the release and $FEED_URL
 
 Release notes (from $CHANGELOG [Unreleased]):
 $(printf '%s\n' "$NOTES" | sed 's/^/  /')
@@ -194,56 +205,6 @@ git add "$CHANGELOG" "$INFO_PLIST" "$CARGO_TOML" Cargo.lock
 git commit -q -m "chore: release $TAG_NAME"
 STAGE="committed"
 
-step "Building Lento $NEW"
-make app SIGN_IDENTITY="$IDENTITY" CODESIGN_TIMESTAMP=--timestamp
-codesign --verify --deep --strict "$APP"
-[ "$(plutil -extract CFBundleVersion raw "$APP/Contents/Info.plist")" = "$NEW" ] || fail "the built app is not version $NEW"
-
-step "Packaging $DMG"
-STAGING="$(mktemp -d)"
-ditto "$APP" "$STAGING/Lento.app"
-ln -s /Applications "$STAGING/Applications"
-rm -f "$DMG"
-hdiutil create -quiet -volname "Lento" -srcfolder "$STAGING" -fs APFS -format ULMO "$DMG"
-rm -rf "$STAGING"
-codesign --force --timestamp --sign "$IDENTITY" "$DMG"
-
-step "Notarizing (this takes a few minutes)"
-RESULT="$(mktemp)"
-xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" --wait --output-format json >"$RESULT"
-NOTARY_STATUS="$(plutil -extract status raw "$RESULT" 2>/dev/null || echo unknown)"
-if [ "$NOTARY_STATUS" != Accepted ]; then
-    fail "notarization ended with status $NOTARY_STATUS; inspect it with: xcrun notarytool log $(plutil -extract id raw "$RESULT" 2>/dev/null || echo '<id>') --keychain-profile $NOTARY_PROFILE"
-fi
-xcrun stapler staple -q "$DMG"
-
-step "Signing the update and writing the appcast"
-SIGNATURE="$("$SPARKLE_BIN/sign_update" --account "$SPARKLE_ACCOUNT" "$DMG")"
-[[ "$SIGNATURE" =~ ^sparkle:edSignature=\"[^\"]+\"\ length=\"[0-9]+\"$ ]] || fail "unexpected sign_update output: $SIGNATURE"
-printf '%s\n' "$NOTES" >"$NOTES_FILE"
-cat >dist/appcast.xml <<XML
-<?xml version="1.0" encoding="utf-8"?>
-<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
-  <channel>
-    <title>Lento</title>
-    <link>https://github.com/$REPO</link>
-    <item>
-      <title>Lento $NEW</title>
-      <pubDate>$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S +0000')</pubDate>
-      <sparkle:version>$NEW</sparkle:version>
-      <sparkle:shortVersionString>$NEW</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>$(plutil -extract LSMinimumSystemVersion raw "$INFO_PLIST")</sparkle:minimumSystemVersion>
-      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-      <description sparkle:format="markdown"><![CDATA[
-$NOTES
-]]></description>
-      <enclosure url="https://github.com/$REPO/releases/download/$TAG_NAME/Lento-$NEW.dmg" type="application/octet-stream" $SIGNATURE />
-    </item>
-  </channel>
-</rss>
-XML
-xmllint --noout dist/appcast.xml 2>/dev/null || fail "dist/appcast.xml is not well-formed"
-
 step "Pushing $BRANCH and $TAG_NAME"
 git push -q origin "HEAD:$BRANCH"
 STAGE="pushed"
@@ -251,8 +212,18 @@ git tag -a "$TAG_NAME" -m "Lento $NEW"
 git push -q origin "$TAG_NAME"
 STAGE="tagged"
 
-step "Creating the GitHub release"
-gh release create "$TAG_NAME" "$DMG" dist/appcast.xml --repo "$REPO" --title "Lento $NEW" --notes-file "$NOTES_FILE" --verify-tag >/dev/null
+step "Waiting for the release workflow"
+TAG_SHA="$(git rev-parse "$TAG_NAME^{commit}")"
+for _ in $(seq 1 36); do
+    RUN_ID="$(gh run list --repo "$REPO" --workflow "$(basename "$WORKFLOW")" --event push --commit "$TAG_SHA" \
+        --json databaseId,headBranch -q ".[] | select(.headBranch == \"$TAG_NAME\") | .databaseId" | head -1)"
+    [ -z "$RUN_ID" ] || break
+    sleep 5
+done
+[ -n "$RUN_ID" ] || fail "no run of $WORKFLOW started for $TAG_NAME"
+printf 'https://github.com/%s/actions/runs/%s\n' "$REPO" "$RUN_ID"
+gh run watch "$RUN_ID" --repo "$REPO" --exit-status --compact --interval 30
+STAGE="built"
 
 step "Verifying"
 [ "$(gh release view "$TAG_NAME" --repo "$REPO" --json isDraft -q .isDraft)" = false ] || fail "$TAG_NAME is still a draft"
