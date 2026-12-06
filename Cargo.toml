@@ -1,0 +1,11 @@
+[workspace]
+members = ["crates/lento-core"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[patch.crates-io]
+mlx-sys = { git = "https://github.com/tyrchen/chime", tag = "v0.32.0" }
