@@ -1,0 +1,545 @@
+import AppKit
+import AVFoundation
+import UniformTypeIdentifiers
+
+struct TranscriptSegment: Codable, Hashable, Sendable {
+    let start: TimeInterval
+    let end: TimeInterval
+    let text: String
+}
+
+struct TranscriptJob: Codable, Identifiable, Sendable {
+    enum Status: String, Codable, Sendable {
+        case queued
+        case running
+        case done
+        case failed
+        case cancelled
+    }
+
+    let id: UUID
+    let fileName: String
+    let path: String
+    let addedAt: Date
+    var status: Status
+    var progress: Double
+    var duration: TimeInterval
+    var segments: [TranscriptSegment]
+    var error: String?
+
+    var fullText: String {
+        segments.map(\.text).joined(separator: "\n\n")
+    }
+
+    var isActive: Bool {
+        status == .queued || status == .running
+    }
+}
+
+enum TranscriptFormat: String, CaseIterable, Identifiable, Sendable {
+    case txt
+    case md
+    case srt
+
+    var id: String { rawValue }
+
+    var contentType: UTType {
+        switch self {
+        case .txt: .plainText
+        case .md: UTType(filenameExtension: "md") ?? .plainText
+        case .srt: UTType(filenameExtension: "srt") ?? .plainText
+        }
+    }
+
+    func render(_ job: TranscriptJob) -> String {
+        switch self {
+        case .txt:
+            return job.fullText + "\n"
+        case .md:
+            let body = job.segments
+                .map { "**[\(Formatters.clock($0.start))]** \($0.text)" }
+                .joined(separator: "\n\n")
+            return "# \(job.fileName)\n\n\(body)\n"
+        case .srt:
+            return Self.subtitles(for: job.segments)
+        }
+    }
+
+    private static func subtitles(for segments: [TranscriptSegment]) -> String {
+        var cues: [String] = []
+        for segment in segments {
+            let sentences = split(segment.text)
+            let total = max(1, sentences.reduce(0) { $0 + $1.count })
+            let span = max(0.2, segment.end - segment.start)
+            var cursor = segment.start
+            for sentence in sentences {
+                let length = span * Double(sentence.count) / Double(total)
+                let end = min(segment.end, cursor + length)
+                cues.append("\(cues.count + 1)\n\(stamp(cursor)) --> \(stamp(max(end, cursor + 0.2)))\n\(sentence)\n")
+                cursor = end
+            }
+        }
+        return cues.joined(separator: "\n")
+    }
+
+    private static func split(_ text: String) -> [String] {
+        let terminators: Set<Character> = ["。", "！", "？", "!", "?", "；", ";", "\n"]
+        var sentences: [String] = []
+        var current = ""
+        for character in text {
+            if character != "\n" {
+                current.append(character)
+            }
+            if terminators.contains(character) {
+                let trimmed = current.trimmingCharacters(in: .whitespaces)
+                if !trimmed.isEmpty {
+                    sentences.append(trimmed)
+                }
+                current = ""
+            }
+        }
+        let rest = current.trimmingCharacters(in: .whitespaces)
+        if !rest.isEmpty {
+            sentences.append(rest)
+        }
+        return sentences
+    }
+
+    private static func stamp(_ seconds: TimeInterval) -> String {
+        let millis = Int((max(0, seconds) * 1000).rounded())
+        return String(
+            format: "%02d:%02d:%02d,%03d",
+            millis / 3_600_000,
+            (millis / 60000) % 60,
+            (millis / 1000) % 60,
+            millis % 1000
+        )
+    }
+}
+
+enum TranscriptionRunner {
+    struct Config: Sendable {
+        let url: URL
+        let modelDirectory: URL
+        let prompt: String
+        let corrector: VocabularyCorrector
+        let style: OutputStyle
+        let insertSpaces: Bool
+    }
+
+    enum Event: Sendable {
+        case duration(TimeInterval)
+        case progress(Double)
+        case segment(TranscriptSegment)
+    }
+
+    private static let sampleRate = 16_000
+    private static let minChunk = sampleRate * 10
+    private static let maxChunk = sampleRate * 24
+    private static let frame = 320
+    private static let quietFrames = 15
+
+    static func run(
+        _ config: Config,
+        engine: VoiceEngine,
+        report: @escaping @Sendable (Event) -> Void
+    ) async throws -> [TranscriptSegment] {
+        let asset = AVURLAsset(url: config.url)
+        guard let track = try await asset.loadTracks(withMediaType: .audio).first else {
+            throw LentoError(message: "这个文件里没有音轨")
+        }
+        let duration = try await asset.load(.duration).seconds
+        report(.duration(duration.isFinite ? duration : 0))
+
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: sampleRate,
+            AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 32,
+            AVLinearPCMIsFloatKey: true,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false
+        ])
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else {
+            throw LentoError(message: "无法读取这个文件的音频")
+        }
+        reader.add(output)
+        guard reader.startReading() else {
+            throw LentoError(message: reader.error?.localizedDescription ?? "无法读取这个文件的音频")
+        }
+        defer {
+            reader.cancelReading()
+        }
+
+        var segments: [TranscriptSegment] = []
+        var pending: [Float] = []
+        var offset = 0
+
+        func flush(upTo count: Int) async throws {
+            let chunk = Array(pending[..<count])
+            pending.removeFirst(count)
+            let start = Double(offset) / Double(sampleRate)
+            offset += count
+            let end = Double(offset) / Double(sampleRate)
+            if hasSpeech(chunk) {
+                let text = try await transcribe(chunk, config: config, engine: engine)
+                if !text.isEmpty {
+                    let segment = TranscriptSegment(start: start, end: end, text: text)
+                    segments.append(segment)
+                    report(.segment(segment))
+                }
+            }
+            if duration.isFinite, duration > 0 {
+                report(.progress(min(1, end / duration)))
+            }
+        }
+
+        while let buffer = output.copyNextSampleBuffer() {
+            try Task.checkCancellation()
+            guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
+            let length = CMBlockBufferGetDataLength(block)
+            guard length >= MemoryLayout<Float>.size else { continue }
+            var samples = [Float](repeating: 0, count: length / MemoryLayout<Float>.size)
+            let status = samples.withUnsafeMutableBytes { bytes in
+                CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: bytes.count, destination: bytes.baseAddress!)
+            }
+            guard status == kCMBlockBufferNoErr else { continue }
+            pending.append(contentsOf: samples)
+            while pending.count >= maxChunk {
+                try await flush(upTo: cutIndex(in: pending))
+            }
+        }
+        if reader.status == .failed {
+            throw LentoError(message: reader.error?.localizedDescription ?? "读取音频时出错")
+        }
+        if pending.count > sampleRate / 4 {
+            try await flush(upTo: pending.count)
+        }
+        report(.progress(1))
+        return segments
+    }
+
+    private static func transcribe(_ chunk: [Float], config: Config, engine: VoiceEngine) async throws -> String {
+        try engine.start(
+            modelDirectory: config.modelDirectory,
+            prompt: config.prompt,
+            livePreview: false,
+            maxSeconds: 60,
+            style: config.style
+        )
+        var index = 0
+        while index < chunk.count {
+            let end = min(chunk.count, index + sampleRate)
+            engine.push(Array(chunk[index..<end]))
+            index = end
+        }
+        engine.stop()
+
+        var collected = ""
+        let deadline = Date().addingTimeInterval(240)
+        while true {
+            if Task.isCancelled {
+                engine.cancel()
+                engine.end()
+                throw CancellationError()
+            }
+            try? await Task.sleep(for: .milliseconds(30))
+            guard let snapshot = engine.snapshot() else { continue }
+            for piece in snapshot.commitChunks {
+                collected = join(collected, piece)
+            }
+            switch snapshot.state {
+            case .done:
+                engine.end()
+                let text = join(collected, snapshot.noop ? "" : snapshot.text)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if text.isEmpty, let error = snapshot.error {
+                    throw LentoError(message: error)
+                }
+                return ScriptSpacing.apply(config.corrector.apply(text), insertSpaces: config.insertSpaces)
+            case .cancelled, .idle:
+                engine.end()
+                throw CancellationError()
+            case .recording, .finishing:
+                if Date() > deadline {
+                    engine.cancel()
+                    engine.end()
+                    throw LentoError(message: "转写超时，请重试")
+                }
+            }
+        }
+    }
+
+    private static func hasSpeech(_ samples: [Float]) -> Bool {
+        var index = 0
+        var loudFrames = 0
+        while index + frame <= samples.count {
+            var energy: Float = 0
+            for sample in samples[index..<(index + frame)] {
+                energy += sample * sample
+            }
+            if (energy / Float(frame)).squareRoot() > 0.004 {
+                loudFrames += 1
+                if loudFrames >= 5 {
+                    return true
+                }
+            }
+            index += frame
+        }
+        return false
+    }
+
+    private static func cutIndex(in samples: [Float]) -> Int {
+        let first = minChunk / frame
+        let last = min(samples.count, maxChunk) / frame
+        guard last - first > quietFrames else { return min(samples.count, maxChunk) }
+        var energies = [Float](repeating: 0, count: last - first)
+        for position in 0..<energies.count {
+            let base = (first + position) * frame
+            var energy: Float = 0
+            for sample in samples[base..<(base + frame)] {
+                energy += sample * sample
+            }
+            energies[position] = energy
+        }
+        var running = energies[..<quietFrames].reduce(0, +)
+        var best = running
+        var bestStart = 0
+        for start in 1...(energies.count - quietFrames) {
+            running += energies[start + quietFrames - 1] - energies[start - 1]
+            if running <= best {
+                best = running
+                bestStart = start
+            }
+        }
+        return (first + bestStart + quietFrames / 2) * frame
+    }
+
+    private static func join(_ existing: String, _ segment: String) -> String {
+        guard !segment.isEmpty else { return existing }
+        guard !existing.isEmpty else { return segment }
+        let needsSpace = existing.last.map { $0.isASCII && ($0.isLetter || $0.isNumber) } == true
+            && segment.first.map { $0.isASCII && ($0.isLetter || $0.isNumber) } == true
+        return needsSpace ? "\(existing) \(segment)" : "\(existing)\(segment)"
+    }
+}
+
+@MainActor
+final class FileTranscriber: ObservableObject {
+    static let supportedTypes: [UTType] = [.audio, .movie]
+
+    @Published private(set) var jobs: [TranscriptJob] = []
+    @Published var selectedJobID: UUID?
+
+    private let settings: AppSettings
+    private let models: ModelManager
+    private let vocabulary: VocabularyStore
+    private let engine = VoiceEngine()
+    private let fileURL = AppPaths.supportDirectory.appendingPathComponent("transcripts.json")
+    private var runningTask: Task<Void, Never>?
+    private var runningJobID: UUID?
+
+    init(settings: AppSettings, models: ModelManager, vocabulary: VocabularyStore) {
+        self.settings = settings
+        self.models = models
+        self.vocabulary = vocabulary
+        var stored = JSONFile.load([TranscriptJob].self, from: fileURL) ?? []
+        for index in stored.indices where stored[index].isActive {
+            stored[index].status = .cancelled
+        }
+        jobs = stored
+        selectedJobID = stored.first?.id
+    }
+
+    var selectedJob: TranscriptJob? {
+        jobs.first { $0.id == selectedJobID }
+    }
+
+    func add(_ urls: [URL]) {
+        let accepted = urls.filter { url in
+            guard let type = UTType(filenameExtension: url.pathExtension) else { return false }
+            return Self.supportedTypes.contains { type.conforms(to: $0) }
+        }
+        guard !accepted.isEmpty else { return }
+        let added = accepted.map { url in
+            TranscriptJob(
+                id: UUID(),
+                fileName: url.lastPathComponent,
+                path: url.path,
+                addedAt: Date(),
+                status: .queued,
+                progress: 0,
+                duration: 0,
+                segments: [],
+                error: nil
+            )
+        }
+        jobs.insert(contentsOf: added, at: 0)
+        selectedJobID = added.first?.id
+        save()
+        startNextIfIdle()
+    }
+
+    func pickFiles() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = Self.supportedTypes
+        panel.prompt = "转写"
+        guard panel.runModal() == .OK else { return }
+        add(panel.urls)
+    }
+
+    func cancel(_ id: UUID) {
+        if runningJobID == id {
+            runningTask?.cancel()
+            return
+        }
+        update(id) { job in
+            if job.status == .queued {
+                job.status = .cancelled
+            }
+        }
+        save()
+    }
+
+    func remove(_ id: UUID) {
+        if runningJobID == id {
+            runningTask?.cancel()
+        }
+        jobs.removeAll { $0.id == id }
+        if selectedJobID == id {
+            selectedJobID = jobs.first?.id
+        }
+        save()
+    }
+
+    func retry(_ id: UUID) {
+        update(id) { job in
+            guard !job.isActive else { return }
+            job.status = .queued
+            job.progress = 0
+            job.segments = []
+            job.error = nil
+        }
+        save()
+        startNextIfIdle()
+    }
+
+    func export(_ job: TranscriptJob, as format: TranscriptFormat) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [format.contentType]
+        let stem = (job.fileName as NSString).deletingPathExtension
+        panel.nameFieldStringValue = "\(stem).\(format.rawValue)"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        try? format.render(job).write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    func stopAll() {
+        runningTask?.cancel()
+        engine.shutdown()
+    }
+
+    private func startNextIfIdle() {
+        guard runningJobID == nil, let job = jobs.last(where: { $0.status == .queued }) else { return }
+        let id = job.id
+        guard let modelDirectory = models.activeModelDirectory else {
+            update(id) { job in
+                job.status = .failed
+                job.error = "还没有语音模型，先到「模型」里下载一个"
+            }
+            save()
+            startNextIfIdle()
+            return
+        }
+        guard FileManager.default.fileExists(atPath: job.path) else {
+            update(id) { job in
+                job.status = .failed
+                job.error = "找不到原文件，可能已被移动或删除"
+            }
+            save()
+            startNextIfIdle()
+            return
+        }
+
+        runningJobID = id
+        update(id) { $0.status = .running }
+        let config = TranscriptionRunner.Config(
+            url: URL(fileURLWithPath: job.path),
+            modelDirectory: modelDirectory,
+            prompt: vocabulary.prompt,
+            corrector: vocabulary.corrector,
+            style: settings.outputStyle,
+            insertSpaces: settings.spaceBetweenScripts
+        )
+        runningTask = Task { [weak self, engine] in
+            let outcome: Result<[TranscriptSegment], Error>
+            do {
+                let segments = try await TranscriptionRunner.run(config, engine: engine) { [weak self] event in
+                    Task { @MainActor [weak self] in
+                        self?.apply(event, to: id)
+                    }
+                }
+                outcome = .success(segments)
+            } catch {
+                outcome = .failure(error)
+            }
+            self?.finish(id, outcome: outcome)
+        }
+    }
+
+    private func apply(_ event: TranscriptionRunner.Event, to id: UUID) {
+        guard runningJobID == id else { return }
+        update(id) { job in
+            switch event {
+            case let .duration(value):
+                job.duration = value
+            case let .progress(value):
+                job.progress = max(job.progress, value)
+            case let .segment(segment):
+                job.segments.append(segment)
+            }
+        }
+    }
+
+    private func finish(_ id: UUID, outcome: Result<[TranscriptSegment], Error>) {
+        runningJobID = nil
+        runningTask = nil
+        update(id) { job in
+            switch outcome {
+            case let .success(segments):
+                job.segments = segments
+                job.progress = 1
+                if segments.isEmpty {
+                    job.status = .failed
+                    job.error = "没有在这个文件里听到说话声"
+                } else {
+                    job.status = .done
+                }
+            case let .failure(error):
+                if error is CancellationError {
+                    job.status = .cancelled
+                } else {
+                    job.status = .failed
+                    job.error = error.localizedDescription
+                }
+            }
+        }
+        save()
+        startNextIfIdle()
+        if runningJobID == nil {
+            engine.shutdown()
+        }
+    }
+
+    private func update(_ id: UUID, _ change: (inout TranscriptJob) -> Void) {
+        guard let index = jobs.firstIndex(where: { $0.id == id }) else { return }
+        change(&jobs[index])
+    }
+
+    private func save() {
+        JSONFile.save(jobs, to: fileURL)
+    }
+}

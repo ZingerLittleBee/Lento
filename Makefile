@@ -1,0 +1,46 @@
+SHELL := /bin/bash
+
+ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
+APP := $(ROOT)/dist/Lento.app
+RUST_LIB_DIR := $(ROOT)/target/release
+METALLIB_DIR := $(ROOT)/target/mlx-metallib
+ICONSET := $(ROOT)/target/AppIcon.iconset
+ICON := $(ROOT)/target/AppIcon.icns
+DEPLOYMENT_TARGET := 14.0
+SIGN_IDENTITY ?= $(shell security find-identity -v -p codesigning 2>/dev/null | awk '/Apple Development/ { print $$2; exit }')
+
+.PHONY: app core swift icon run clean
+
+app: swift icon
+	rm -rf "$(APP)"
+	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources"
+	cp "$(ROOT)/macos/.build/release/Lento" "$(APP)/Contents/MacOS/Lento"
+	cp "$(ROOT)/macos/Resources/Info.plist" "$(APP)/Contents/Info.plist"
+	cp "$(METALLIB_DIR)/mlx.metallib" "$(APP)/Contents/Resources/mlx.metallib"
+	cp "$(ROOT)/macos/Resources/vad_causal_mel_fp16.safetensors" "$(APP)/Contents/Resources/"
+	cp "$(ICON)" "$(APP)/Contents/Resources/AppIcon.icns"
+	codesign --force --options runtime --timestamp=none \
+		--entitlements "$(ROOT)/macos/Resources/Lento.entitlements" \
+		--sign "$(if $(SIGN_IDENTITY),$(SIGN_IDENTITY),-)" "$(APP)"
+	@echo "Built $(APP)"
+
+core:
+	cd "$(ROOT)" && MACOSX_DEPLOYMENT_TARGET=$(DEPLOYMENT_TARGET) CMAKE_OSX_DEPLOYMENT_TARGET=$(DEPLOYMENT_TARGET) \
+		MLX_RS_METAL_PATH="$(METALLIB_DIR)" cargo build --release -p lento-core
+
+swift: core
+	cd "$(ROOT)/macos" && swift build -c release -Xlinker -L"$(RUST_LIB_DIR)" -Xlinker -w
+
+icon: $(ICON)
+
+$(ICON): $(ROOT)/macos/Scripts/make_icon.swift
+	rm -rf "$(ICONSET)"
+	swift "$(ROOT)/macos/Scripts/make_icon.swift" "$(ICONSET)"
+	iconutil -c icns "$(ICONSET)" -o "$(ICON)"
+
+run: app
+	open "$(APP)"
+
+clean:
+	rm -rf "$(ROOT)/dist" "$(ROOT)/macos/.build"
+	cd "$(ROOT)" && cargo clean
