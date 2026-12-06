@@ -36,18 +36,7 @@ struct StyleSettings: View {
                 }
                 HStack {
                     Spacer()
-                    Menu {
-                        ForEach(StyleTemplate.all) { template in
-                            Button(template.name) {
-                                editing = WritingStyle(id: UUID(), name: template.name, prompt: template.prompt)
-                            }
-                        }
-                    } label: {
-                        Text("新建风格…")
-                    } primaryAction: {
-                        editing = WritingStyle(id: UUID(), name: "", prompt: "")
-                    }
-                    .fixedSize()
+                    newStyleMenu
                 }
             } header: {
                 Text("自定义风格")
@@ -103,6 +92,37 @@ struct StyleSettings: View {
             guard case let .success(url) = result, let bundleID = Bundle(url: url)?.bundleIdentifier else { return }
             let name = (FileManager.default.displayName(atPath: url.path) as NSString).deletingPathExtension
             addRule(bundleID: bundleID, name: name)
+        }
+    }
+
+    @ViewBuilder
+    private var newStyleMenu: some View {
+        let templates = styles.unusedTemplates
+        if templates.isEmpty {
+            Button("新建风格…") {
+                editing = WritingStyle(id: UUID(), name: "", prompt: "")
+            }
+        } else {
+            Menu {
+                ForEach(StyleTemplate.Group.allCases) { group in
+                    let items = templates.filter { $0.group == group }
+                    if !items.isEmpty {
+                        Section(group.title) {
+                            ForEach(items) { template in
+                                Button(template.name) {
+                                    editing = template.makeStyle()
+                                }
+                                .help(template.prompt)
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Text("新建风格…")
+            } primaryAction: {
+                editing = WritingStyle(id: UUID(), name: "", prompt: "")
+            }
+            .fixedSize()
         }
     }
 

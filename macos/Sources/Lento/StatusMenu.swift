@@ -103,7 +103,10 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(.sectionHeader(title: "输出风格"))
         let styles = context.styles
-        for choice in styles.choices {
+        for (index, choice) in styles.choices.enumerated() {
+            if index == OutputStyle.allCases.count {
+                menu.addItem(.separator())
+            }
             let styleItem = MenuAction(styles.title(for: choice)) {
                 settings.style = choice
             }
