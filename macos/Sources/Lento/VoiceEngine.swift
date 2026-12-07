@@ -43,7 +43,366 @@ struct VoiceSnapshot: Decodable, Sendable {
     }
 }
 
-final class VoiceEngine: @unchecked Sendable {
+enum VoiceLeasePriority: Int, Comparable, Sendable {
+    case normal = 0
+    case high = 1
+
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
+}
+
+final class VoiceLease: @unchecked Sendable {
+    let priority: VoiceLeasePriority
+
+    private let coordinator: SharedVoiceEngine
+    private let state: SharedVoiceEngine.LeaseState
+
+    fileprivate init(coordinator: SharedVoiceEngine, state: SharedVoiceEngine.LeaseState) {
+        priority = state.priority
+        self.coordinator = coordinator
+        self.state = state
+    }
+
+    deinit {
+        coordinator.release(state: state)
+    }
+
+    var isPreempted: Bool {
+        coordinator.isPreempted(state: state)
+    }
+
+    var isReleased: Bool {
+        coordinator.isReleased(state: state)
+    }
+
+    func start(
+        modelDirectory: URL,
+        prompt: String,
+        livePreview: Bool,
+        maxSeconds: UInt64,
+        style: OutputStyle
+    ) throws {
+        try coordinator.start(
+            state: state,
+            modelDirectory: modelDirectory,
+            prompt: prompt,
+            livePreview: livePreview,
+            maxSeconds: maxSeconds,
+            style: style
+        )
+    }
+
+    func push(_ samples: [Float]) {
+        coordinator.push(state: state, samples: samples)
+    }
+
+    func stop() {
+        coordinator.stop(state: state)
+    }
+
+    func cancel() {
+        coordinator.cancel(state: state)
+    }
+
+    func end() {
+        coordinator.end(state: state)
+    }
+
+    func snapshot() -> VoiceSnapshot? {
+        coordinator.snapshot(state: state)
+    }
+
+    func release() {
+        coordinator.release(state: state)
+    }
+}
+
+final class SharedVoiceEngine: @unchecked Sendable {
+    fileprivate enum SessionPhase {
+        case idle
+        case started
+        case cancelled
+    }
+
+    fileprivate final class LeaseState {
+        let priority: VoiceLeasePriority
+        var released = false
+        var preempted = false
+        var phase: SessionPhase = .idle
+
+        init(priority: VoiceLeasePriority) {
+            self.priority = priority
+        }
+    }
+
+    private enum AcquireOutcome: Sendable {
+        case granted(VoiceLease)
+        case cooldown(ContinuousClock.Instant)
+    }
+
+    private final class Waiter: @unchecked Sendable {
+        let priority: VoiceLeasePriority
+        var continuation: CheckedContinuation<AcquireOutcome, Error>?
+        var cancelled = false
+        var resolved = false
+
+        init(priority: VoiceLeasePriority) {
+            self.priority = priority
+        }
+    }
+
+    private static let shutdownCooldown: Duration = .milliseconds(250)
+
+    private let engine = VoiceEngine()
+    private let lock = NSLock()
+    private var activeState: LeaseState?
+    private var waiters: [Waiter] = []
+    private var pendingShutdown = false
+    private var shutdownCooldownUntil: ContinuousClock.Instant?
+    private var isShutDown = false
+
+    func acquire(priority: VoiceLeasePriority) async throws -> VoiceLease {
+        while true {
+            try Task.checkCancellation()
+            let waiter = Waiter(priority: priority)
+            let outcome = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    self.enqueueOrGrant(waiter, continuation: continuation)
+                }
+            } onCancel: {
+                self.cancelWaiter(waiter)
+            }
+            switch outcome {
+            case let .cooldown(until):
+                try await Task.sleep(until: until, clock: .continuous)
+            case let .granted(lease):
+                if Task.isCancelled {
+                    lease.release()
+                    throw CancellationError()
+                }
+                return lease
+            }
+        }
+    }
+
+    func releaseModel() {
+        lock.lock()
+        if activeState == nil, waiters.isEmpty {
+            pendingShutdown = false
+            engine.shutdown()
+            shutdownCooldownUntil = ContinuousClock.now + Self.shutdownCooldown
+        } else {
+            pendingShutdown = true
+        }
+        lock.unlock()
+    }
+
+    func shutdown() {
+        lock.lock()
+        isShutDown = true
+        pendingShutdown = false
+        shutdownCooldownUntil = nil
+        if let active = activeState {
+            active.released = true
+            active.phase = .idle
+            activeState = nil
+        }
+        var continuations: [CheckedContinuation<AcquireOutcome, Error>] = []
+        continuations.reserveCapacity(waiters.count)
+        for waiter in waiters {
+            waiter.cancelled = true
+            waiter.resolved = true
+            if let continuation = waiter.continuation {
+                waiter.continuation = nil
+                continuations.append(continuation)
+            }
+        }
+        waiters.removeAll()
+        engine.shutdown()
+        lock.unlock()
+        for continuation in continuations {
+            continuation.resume(throwing: CancellationError())
+        }
+    }
+
+    private func enqueueOrGrant(
+        _ waiter: Waiter,
+        continuation: CheckedContinuation<AcquireOutcome, Error>
+    ) {
+        lock.lock()
+        if waiter.cancelled || isShutDown {
+            waiter.resolved = true
+            lock.unlock()
+            continuation.resume(throwing: CancellationError())
+            return
+        }
+        if activeState == nil, waiters.isEmpty {
+            if let until = shutdownCooldownUntil {
+                if until > ContinuousClock.now {
+                    waiter.resolved = true
+                    lock.unlock()
+                    continuation.resume(returning: .cooldown(until))
+                    return
+                }
+                shutdownCooldownUntil = nil
+            }
+            let state = LeaseState(priority: waiter.priority)
+            activeState = state
+            waiter.resolved = true
+            lock.unlock()
+            continuation.resume(returning: .granted(VoiceLease(coordinator: self, state: state)))
+            return
+        }
+        waiter.continuation = continuation
+        insertWaiter(waiter)
+        if let active = activeState, active.priority < waiter.priority {
+            active.preempted = true
+        }
+        lock.unlock()
+    }
+
+    private func insertWaiter(_ waiter: Waiter) {
+        if let index = waiters.firstIndex(where: { $0.priority < waiter.priority }) {
+            waiters.insert(waiter, at: index)
+        } else {
+            waiters.append(waiter)
+        }
+    }
+
+    private func cancelWaiter(_ waiter: Waiter) {
+        lock.lock()
+        waiter.cancelled = true
+        guard !waiter.resolved, let continuation = waiter.continuation else {
+            lock.unlock()
+            return
+        }
+        waiter.continuation = nil
+        waiter.resolved = true
+        if let index = waiters.firstIndex(where: { $0 === waiter }) {
+            waiters.remove(at: index)
+        }
+        lock.unlock()
+        continuation.resume(throwing: CancellationError())
+    }
+
+    fileprivate func isPreempted(state: LeaseState) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return state.preempted
+    }
+
+    fileprivate func isReleased(state: LeaseState) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return state.released
+    }
+
+    fileprivate func start(
+        state: LeaseState,
+        modelDirectory: URL,
+        prompt: String,
+        livePreview: Bool,
+        maxSeconds: UInt64,
+        style: OutputStyle
+    ) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !state.released, activeState === state else {
+            throw CancellationError()
+        }
+        try engine.start(
+            modelDirectory: modelDirectory,
+            prompt: prompt,
+            livePreview: livePreview,
+            maxSeconds: maxSeconds,
+            style: style
+        )
+        state.phase = .started
+    }
+
+    fileprivate func push(state: LeaseState, samples: [Float]) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !state.released, activeState === state else { return }
+        engine.push(samples)
+    }
+
+    fileprivate func stop(state: LeaseState) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !state.released, activeState === state else { return }
+        engine.stop()
+    }
+
+    fileprivate func cancel(state: LeaseState) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !state.released, activeState === state else { return }
+        engine.cancel()
+        if state.phase == .started {
+            state.phase = .cancelled
+        }
+    }
+
+    fileprivate func end(state: LeaseState) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !state.released, activeState === state else { return }
+        engine.end()
+        state.phase = .idle
+    }
+
+    fileprivate func snapshot(state: LeaseState) -> VoiceSnapshot? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !state.released, activeState === state else { return nil }
+        return engine.snapshot()
+    }
+
+    fileprivate func release(state: LeaseState) {
+        var next: (CheckedContinuation<AcquireOutcome, Error>, LeaseState)?
+        lock.lock()
+        if !state.released {
+            state.released = true
+            switch state.phase {
+            case .started:
+                engine.cancel()
+                engine.end()
+            case .cancelled:
+                engine.end()
+            case .idle:
+                break
+            }
+            state.phase = .idle
+            if activeState === state {
+                activeState = nil
+                while !isShutDown, !waiters.isEmpty {
+                    let waiter = waiters.removeFirst()
+                    if let continuation = waiter.continuation {
+                        waiter.continuation = nil
+                        waiter.resolved = true
+                        let nextState = LeaseState(priority: waiter.priority)
+                        activeState = nextState
+                        next = (continuation, nextState)
+                        break
+                    }
+                }
+                if activeState == nil, pendingShutdown {
+                    pendingShutdown = false
+                    engine.shutdown()
+                    shutdownCooldownUntil = ContinuousClock.now + Self.shutdownCooldown
+                }
+            }
+        }
+        lock.unlock()
+        if let (continuation, nextState) = next {
+            continuation.resume(returning: .granted(VoiceLease(coordinator: self, state: nextState)))
+        }
+    }
+}
+
+private final class VoiceEngine: @unchecked Sendable {
     private static let flushChunk = 16_000
 
     private let handle: OpaquePointer

@@ -183,7 +183,7 @@ enum TranscriptionRunner {
 
     static func run(
         _ config: Config,
-        engine: VoiceEngine,
+        engine: SharedVoiceEngine,
         report: @escaping @Sendable (Event) -> Void
     ) async throws -> [TranscriptSegment] {
         let asset = AVURLAsset(url: config.url)
@@ -268,38 +268,104 @@ enum TranscriptionRunner {
         return segments
     }
 
-    private static func transcribe(_ chunk: [Float], config: Config, engine: VoiceEngine) async throws -> String {
-        try engine.start(
-            modelDirectory: config.modelDirectory,
-            prompt: config.prompt,
-            livePreview: false,
-            maxSeconds: 60,
-            style: config.style
-        )
+    private static func transcribe(_ chunk: [Float], config: Config, engine: SharedVoiceEngine) async throws -> String {
+        while true {
+            try Task.checkCancellation()
+            let lease = try await engine.acquire(priority: .normal)
+            if let text = try await runChunk(chunk, config: config, lease: lease) {
+                return text
+            }
+        }
+    }
+
+    private static func runChunk(_ chunk: [Float], config: Config, lease: VoiceLease) async throws -> String? {
+        defer {
+            lease.release()
+        }
+        if Task.isCancelled || lease.isReleased {
+            throw CancellationError()
+        }
+        if lease.isPreempted {
+            return nil
+        }
+        do {
+            try lease.start(
+                modelDirectory: config.modelDirectory,
+                prompt: config.prompt,
+                livePreview: false,
+                maxSeconds: 60,
+                style: config.style
+            )
+        } catch {
+            if Task.isCancelled || lease.isReleased {
+                throw CancellationError()
+            }
+            if lease.isPreempted {
+                lease.cancel()
+                lease.end()
+                return nil
+            }
+            throw error
+        }
         var index = 0
         while index < chunk.count {
+            if Task.isCancelled || lease.isReleased {
+                lease.cancel()
+                lease.end()
+                throw CancellationError()
+            }
+            if lease.isPreempted {
+                lease.cancel()
+                lease.end()
+                return nil
+            }
             let end = min(chunk.count, index + sampleRate)
-            engine.push(Array(chunk[index..<end]))
+            lease.push(Array(chunk[index..<end]))
             index = end
         }
-        engine.stop()
+        lease.stop()
 
         var collected = ""
         let deadline = Date().addingTimeInterval(240)
         while true {
-            if Task.isCancelled {
-                engine.cancel()
-                engine.end()
+            if Task.isCancelled || lease.isReleased {
+                lease.cancel()
+                lease.end()
                 throw CancellationError()
             }
+            if lease.isPreempted {
+                lease.cancel()
+                lease.end()
+                return nil
+            }
             try? await Task.sleep(for: .milliseconds(30))
-            guard let snapshot = engine.snapshot() else { continue }
+            if Task.isCancelled || lease.isReleased {
+                lease.cancel()
+                lease.end()
+                throw CancellationError()
+            }
+            if lease.isPreempted {
+                lease.cancel()
+                lease.end()
+                return nil
+            }
+            guard let snapshot = lease.snapshot() else {
+                if lease.isReleased {
+                    throw CancellationError()
+                }
+                if Date() > deadline {
+                    lease.cancel()
+                    lease.end()
+                    throw LentoError(message: "转写超时，请重试")
+                }
+                continue
+            }
             for piece in snapshot.commitChunks {
                 collected = TranscriptJoin.join(collected, piece)
             }
             switch snapshot.state {
             case .done:
-                engine.end()
+                lease.end()
                 let text = TranscriptJoin.join(collected, snapshot.noop ? "" : snapshot.text)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 if text.isEmpty, let error = snapshot.error {
@@ -307,12 +373,18 @@ enum TranscriptionRunner {
                 }
                 return ScriptSpacing.apply(config.corrector.apply(text), insertSpaces: config.insertSpaces)
             case .cancelled, .idle:
-                engine.end()
+                lease.end()
+                if Task.isCancelled || lease.isReleased {
+                    throw CancellationError()
+                }
+                if lease.isPreempted {
+                    return nil
+                }
                 throw CancellationError()
             case .recording, .finishing:
                 if Date() > deadline {
-                    engine.cancel()
-                    engine.end()
+                    lease.cancel()
+                    lease.end()
                     throw LentoError(message: "转写超时，请重试")
                 }
             }
@@ -471,18 +543,25 @@ final class FileTranscriber: ObservableObject {
     private let models: ModelManager
     private let vocabulary: VocabularyStore
     private let rewriter: Rewriter
-    private let engine = VoiceEngine()
+    private let engine: SharedVoiceEngine
     private let fileURL = AppPaths.supportDirectory.appendingPathComponent("transcripts.json")
     private var runningTask: Task<Void, Never>?
     private var runningJobID: UUID?
     private var rewriteTasks: [UUID: Task<Void, Never>] = [:]
     private var rewriteRuns: [UUID: UUID] = [:]
 
-    init(settings: AppSettings, models: ModelManager, vocabulary: VocabularyStore, rewriter: Rewriter) {
+    init(
+        settings: AppSettings,
+        models: ModelManager,
+        vocabulary: VocabularyStore,
+        rewriter: Rewriter,
+        engine: SharedVoiceEngine
+    ) {
         self.settings = settings
         self.models = models
         self.vocabulary = vocabulary
         self.rewriter = rewriter
+        self.engine = engine
         var stored = JSONFile.load([TranscriptJob].self, from: fileURL) ?? []
         for index in stored.indices {
             if stored[index].isActive {
@@ -663,7 +742,6 @@ final class FileTranscriber: ObservableObject {
     func stopAll() {
         runningTask?.cancel()
         rewriteTasks.values.forEach { $0.cancel() }
-        engine.shutdown()
     }
 
     private func startNextIfIdle() {
@@ -753,9 +831,6 @@ final class FileTranscriber: ObservableObject {
         }
         save()
         startNextIfIdle()
-        if runningJobID == nil {
-            engine.shutdown()
-        }
     }
 
     private func update(_ id: UUID, _ change: (inout TranscriptJob) -> Void) {

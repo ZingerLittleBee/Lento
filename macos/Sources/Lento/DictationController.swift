@@ -1,6 +1,62 @@
 import AppKit
 import Combine
 
+private final class SessionAudioBridge: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lease: VoiceLease?
+    private var buffered: [Float] = []
+    private var stopRequested = false
+    private var closed = false
+
+    func push(_ samples: [Float]) {
+        guard !samples.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        guard !closed else { return }
+        if let lease {
+            lease.push(samples)
+        } else {
+            buffered.append(contentsOf: samples)
+        }
+    }
+
+    func stop() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !closed else { return }
+        if let lease {
+            lease.stop()
+        } else {
+            stopRequested = true
+        }
+    }
+
+    func attach(_ lease: VoiceLease) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !closed else { return false }
+        self.lease = lease
+        if !buffered.isEmpty {
+            lease.push(buffered)
+            buffered.removeAll(keepingCapacity: false)
+        }
+        if stopRequested {
+            stopRequested = false
+            lease.stop()
+        }
+        return true
+    }
+
+    func close() {
+        lock.lock()
+        defer { lock.unlock() }
+        closed = true
+        lease = nil
+        stopRequested = false
+        buffered.removeAll(keepingCapacity: false)
+    }
+}
+
 @MainActor
 final class DictationMeter: ObservableObject {
     @Published var level: Float = 0
@@ -72,16 +128,21 @@ final class DictationController: ObservableObject {
     private let vocabulary: VocabularyStore
     private let styles: StyleStore
     private let rewriter: Rewriter
-    private let engine = VoiceEngine()
+    private let engine: SharedVoiceEngine
     private let audio = AudioCapture()
 
     private var gesture: Gesture = .none
     private var armTask: Task<Void, Never>?
+    private var acquireTask: Task<Void, Never>?
+    private var finishTask: Task<Void, Never>?
     private var pollTask: Task<Void, Never>?
     private var hideTask: Task<Void, Never>?
     private var preRollTask: Task<Void, Never>?
     private var rewriteTask: Task<Void, Never>?
     private var rewriteWatchdog: Task<Void, Never>?
+    private var activeLease: VoiceLease?
+    private var activeBridge: SessionAudioBridge?
+    private var engineStarted = false
     private var lastTapAt = Date.distantPast
     private var sessionStartedAt = Date.distantPast
     private var finishStartedAt = Date.distantPast
@@ -99,7 +160,8 @@ final class DictationController: ObservableObject {
         history: HistoryStore,
         vocabulary: VocabularyStore,
         styles: StyleStore,
-        rewriter: Rewriter
+        rewriter: Rewriter,
+        engine: SharedVoiceEngine
     ) {
         self.settings = settings
         self.models = models
@@ -107,6 +169,7 @@ final class DictationController: ObservableObject {
         self.vocabulary = vocabulary
         self.styles = styles
         self.rewriter = rewriter
+        self.engine = engine
     }
 
     var triggerLabel: String {
@@ -153,11 +216,13 @@ final class DictationController: ObservableObject {
         finishStartedAt = Date()
         phase = .finishing
         let token = sessionToken
-        Task { [weak self] in
+        let bridge = activeBridge
+        finishTask?.cancel()
+        finishTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(120))
-            guard let self, self.sessionToken == token, self.phase == .finishing else { return }
-            self.audio.stop { [engine = self.engine] in
-                engine.stop()
+            guard let self, !Task.isCancelled, self.sessionToken == token, self.phase == .finishing else { return }
+            self.audio.stop {
+                bridge?.stop()
             }
         }
     }
@@ -208,25 +273,53 @@ final class DictationController: ObservableObject {
 
     func releaseModel() {
         abort()
-        engine.shutdown()
     }
 
     private func abort(then next: Phase = .idle) {
         armTask?.cancel()
+        armTask = nil
         preRollTask?.cancel()
+        preRollTask = nil
+        acquireTask?.cancel()
+        acquireTask = nil
+        finishTask?.cancel()
+        finishTask = nil
         gesture = .none
         locked = false
         audio.stop()
-        guard phase.isBusy else { return }
+        guard phase.isBusy else {
+            releaseActiveLease(cancelSession: true)
+            return
+        }
         sessionToken += 1
         if phase == .rewriting {
             stopRewrite()
+            releaseActiveLease(cancelSession: true)
         } else {
             pollTask?.cancel()
-            engine.cancel()
-            engine.end()
+            pollTask = nil
+            releaseActiveLease(cancelSession: true)
         }
         phase = next
+    }
+
+    private func releaseActiveLease(cancelSession: Bool) {
+        activeBridge?.close()
+        activeBridge = nil
+        guard let lease = activeLease else {
+            engineStarted = false
+            return
+        }
+        let started = engineStarted
+        activeLease = nil
+        engineStarted = false
+        if started {
+            if cancelSession {
+                lease.cancel()
+            }
+            lease.end()
+        }
+        lease.release()
     }
 
     private func stopRewrite() {
@@ -326,7 +419,16 @@ final class DictationController: ObservableObject {
             audio.stop()
             return
         }
+        acquireTask?.cancel()
+        acquireTask = nil
+        finishTask?.cancel()
+        finishTask = nil
+        pollTask?.cancel()
+        pollTask = nil
+        releaseActiveLease(cancelSession: true)
+
         sessionToken += 1
+        let token = sessionToken
         committedText = ""
         previewText = ""
         meter.level = 0
@@ -344,20 +446,11 @@ final class DictationController: ObservableObject {
             rewriter.prepare()
         }
 
-        do {
-            try engine.start(
-                modelDirectory: modelDirectory,
-                prompt: vocabulary.prompt,
-                livePreview: settings.livePreview,
-                maxSeconds: 600,
-                style: choice.engineStyle
-            )
-        } catch {
-            gesture = .none
-            audio.stop()
-            fail(Failure(message: "语音引擎没能启动", detail: error.localizedDescription, action: nil))
-            return
-        }
+        let prompt = vocabulary.prompt
+        let livePreview = settings.livePreview
+        let engineStyle = choice.engineStyle
+        let bridge = SessionAudioBridge()
+        activeBridge = bridge
 
         gesture = locked ? .locked : .holding
         self.locked = locked
@@ -365,11 +458,10 @@ final class DictationController: ObservableObject {
         phase = .listening
         playSound("Tink")
 
-        let token = sessionToken
         audio.stream(
             deviceUID: settings.microphoneUID,
-            to: { [engine] samples in
-                engine.push(samples)
+            to: { samples in
+                bridge.push(samples)
             },
             onError: { [weak self] message in
                 Task { @MainActor [weak self] in
@@ -378,6 +470,51 @@ final class DictationController: ObservableObject {
             }
         )
         startPolling()
+
+        acquireTask = Task { [weak self, engine = self.engine] in
+            let lease: VoiceLease
+            do {
+                lease = try await engine.acquire(priority: .high)
+            } catch is CancellationError {
+                if let self, self.sessionToken == token, self.phase.isBusy {
+                    self.abort()
+                }
+                return
+            } catch {
+                guard let self, self.sessionToken == token, self.phase.isBusy else { return }
+                self.abort()
+                self.fail(Failure(message: "语音引擎没能启动", detail: error.localizedDescription, action: nil))
+                return
+            }
+
+            guard let self, !Task.isCancelled, self.sessionToken == token, self.phase.isBusy, self.phase != .rewriting else {
+                lease.release()
+                return
+            }
+            self.acquireTask = nil
+            self.activeLease = lease
+            do {
+                try lease.start(
+                    modelDirectory: modelDirectory,
+                    prompt: prompt,
+                    livePreview: livePreview,
+                    maxSeconds: 600,
+                    style: engineStyle
+                )
+            } catch is CancellationError {
+                self.abort()
+                return
+            } catch {
+                self.abort()
+                self.fail(Failure(message: "语音引擎没能启动", detail: error.localizedDescription, action: nil))
+                return
+            }
+            self.engineStarted = true
+            guard bridge.attach(lease) else {
+                self.abort()
+                return
+            }
+        }
     }
 
     private func captureFailed(_ message: String, token: Int) {
@@ -398,7 +535,21 @@ final class DictationController: ObservableObject {
     }
 
     private func tick() {
-        guard phase.isBusy, let snapshot = engine.snapshot() else { return }
+        guard phase.isBusy else { return }
+        guard let lease = activeLease, engineStarted else {
+            if phase.isCapturing, Date().timeIntervalSince(sessionStartedAt) > 0.35, phase != .waking {
+                phase = .waking
+            } else if phase == .finishing, Date().timeIntervalSince(finishStartedAt) > 60 {
+                abort()
+                fail(Failure(message: "整理超时", detail: "这一段没有处理完，请再说一次", action: nil))
+            }
+            return
+        }
+        if lease.isReleased {
+            abort()
+            return
+        }
+        guard let snapshot = lease.snapshot() else { return }
         for chunk in snapshot.commitChunks {
             committedText = TranscriptJoin.join(committedText, chunk)
         }
@@ -413,6 +564,10 @@ final class DictationController: ObservableObject {
                 if phase != next {
                     phase = next
                 }
+            } else if phase == .finishing, Date().timeIntervalSince(finishStartedAt) > 60 {
+                abort()
+                fail(Failure(message: "整理超时", detail: "这一段没有处理完，请再说一次", action: nil))
+                return
             }
             updatePreview(TranscriptJoin.join(committedText, snapshot.text))
         case .finishing:
@@ -442,9 +597,14 @@ final class DictationController: ObservableObject {
     }
 
     private func complete(_ snapshot: VoiceSnapshot) {
+        acquireTask?.cancel()
+        acquireTask = nil
+        finishTask?.cancel()
+        finishTask = nil
         pollTask?.cancel()
+        pollTask = nil
         audio.stop()
-        engine.end()
+        releaseActiveLease(cancelSession: false)
         gesture = .none
         locked = false
         meter.level = 0

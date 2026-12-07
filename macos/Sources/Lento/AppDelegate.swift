@@ -60,6 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         context.transcriber.stopAll()
         context.rewriter.shutdown()
         context.api.shutdown()
+        context.voiceEngine.shutdown()
     }
 
     private static var launchedAsLoginItem: Bool {
@@ -76,9 +77,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         context.navigation.openSettings = { [weak self] tab in
             self?.settingsWindow.show(tab)
         }
-        context.models.onActiveModelChanged = { [weak dictation, weak api = context.api] in
+        context.models.onActiveModelChanged = { [weak dictation, weak voiceEngine = context.voiceEngine] in
             dictation?.releaseModel()
-            api?.releaseModel()
+            voiceEngine?.releaseModel()
         }
         onboarding.onFinish = { [weak self] in
             self?.mainWindow.show()
