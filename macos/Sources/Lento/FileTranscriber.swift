@@ -196,7 +196,6 @@ enum TranscriptionRunner {
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
             AVFormatIDKey: kAudioFormatLinearPCM,
-            AVSampleRateKey: sampleRate,
             AVNumberOfChannelsKey: 1,
             AVLinearPCMBitDepthKey: 32,
             AVLinearPCMIsFloatKey: true,
@@ -218,6 +217,7 @@ enum TranscriptionRunner {
         var segments: [TranscriptSegment] = []
         var pending: [Float] = []
         var offset = 0
+        var resampler: Resampler?
 
         func flush(upTo count: Int) async throws {
             let chunk = Array(pending[..<count])
@@ -248,13 +248,18 @@ enum TranscriptionRunner {
                 CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: bytes.count, destination: bytes.baseAddress!)
             }
             guard status == kCMBlockBufferNoErr else { continue }
-            pending.append(contentsOf: samples)
+            let converter = try resampler ?? Resampler(source: buffer, targetRate: Double(sampleRate))
+            resampler = converter
+            pending.append(contentsOf: try converter.push(samples))
             while pending.count >= maxChunk {
                 try await flush(upTo: cutIndex(in: pending))
             }
         }
         if reader.status == .failed {
             throw LentoError(message: reader.error?.localizedDescription ?? "读取音频时出错")
+        }
+        if let resampler {
+            pending.append(contentsOf: try resampler.finish())
         }
         if pending.count > sampleRate / 4 {
             try await flush(upTo: pending.count)
@@ -365,6 +370,102 @@ enum TranscriptionRunner {
         let needsSpace = existing.last.map { $0.isASCII && ($0.isLetter || $0.isNumber) } == true
             && segment.first.map { $0.isASCII && ($0.isLetter || $0.isNumber) } == true
         return needsSpace ? "\(existing) \(segment)" : "\(existing)\(segment)"
+    }
+}
+
+private final class Resampler {
+    private static let block = 4096
+
+    private let input: AVAudioFormat
+    private let output: AVAudioFormat
+    private let converter: AVAudioConverter?
+    private var backlog: [Float] = []
+
+    init(source buffer: CMSampleBuffer, targetRate: Double) throws {
+        guard let description = CMSampleBufferGetFormatDescription(buffer),
+              let stream = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee,
+              stream.mSampleRate > 0,
+              let input = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: stream.mSampleRate, channels: 1, interleaved: false),
+              let output = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: targetRate, channels: 1, interleaved: false)
+        else {
+            throw LentoError(message: "无法读取这个文件的音频")
+        }
+        self.input = input
+        self.output = output
+        if stream.mSampleRate == targetRate {
+            converter = nil
+        } else if let converter = AVAudioConverter(from: input, to: output) {
+            self.converter = converter
+        } else {
+            throw LentoError(message: "无法转换这个文件的采样率")
+        }
+    }
+
+    func push(_ samples: [Float]) throws -> [Float] {
+        guard converter != nil else { return samples }
+        backlog.append(contentsOf: samples)
+        var converted: [Float] = []
+        var start = 0
+        while backlog.count - start >= Self.block {
+            converted += try convert(backlog[start..<(start + Self.block)], ending: false)
+            start += Self.block
+        }
+        backlog.removeFirst(start)
+        return converted
+    }
+
+    func finish() throws -> [Float] {
+        guard converter != nil else { return [] }
+        let rest = backlog
+        backlog = []
+        return try convert(rest[...], ending: true)
+    }
+
+    private func convert(_ samples: ArraySlice<Float>, ending: Bool) throws -> [Float] {
+        guard let converter else { return Array(samples) }
+        var source: AVAudioPCMBuffer?
+        if !samples.isEmpty {
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: input, frameCapacity: AVAudioFrameCount(samples.count)),
+                  let channel = buffer.floatChannelData?[0]
+            else { throw LentoError(message: "无法转换这个文件的采样率") }
+            samples.withUnsafeBufferPointer { pointer in
+                if let base = pointer.baseAddress {
+                    channel.update(from: base, count: pointer.count)
+                }
+            }
+            buffer.frameLength = AVAudioFrameCount(samples.count)
+            source = buffer
+        }
+        let capacity = AVAudioFrameCount((Double(Self.block) * output.sampleRate / input.sampleRate).rounded(.up)) + 1024
+        var converted: [Float] = []
+        while true {
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: output, frameCapacity: capacity) else {
+                throw LentoError(message: "无法转换这个文件的采样率")
+            }
+            var failure: NSError?
+            let status = converter.convert(to: buffer, error: &failure) { _, inputStatus in
+                if let next = source {
+                    source = nil
+                    inputStatus.pointee = .haveData
+                    return next
+                }
+                inputStatus.pointee = ending ? .endOfStream : .noDataNow
+                return nil
+            }
+            if let channel = buffer.floatChannelData?[0] {
+                converted.append(contentsOf: UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
+            }
+            switch status {
+            case .haveData:
+                continue
+            case .inputRanDry, .endOfStream:
+                return converted
+            case .error:
+                throw LentoError(message: failure?.localizedDescription ?? "无法转换这个文件的采样率")
+            @unknown default:
+                return converted
+            }
+        }
     }
 }
 

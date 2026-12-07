@@ -4,6 +4,10 @@ All notable changes to Lento are recorded here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+### Fixed
+
+- Long audio in file transcription and the local API is split at the same points on every run, so repeated transcriptions of a file match.
+
 ## [0.1.1] - 2026-12-07
 
 ### Added
