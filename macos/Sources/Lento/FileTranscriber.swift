@@ -79,12 +79,31 @@ enum TranscriptFormat: String, CaseIterable, Identifiable, Sendable {
                 .joined(separator: "\n\n")
             return "# \(job.fileName)\n\n\(body)\n"
         case .srt:
-            return Self.subtitles(for: job.segments)
+            return Subtitles.srt(job.segments)
         }
     }
+}
 
-    private static func subtitles(for segments: [TranscriptSegment]) -> String {
-        var cues: [String] = []
+enum Subtitles {
+    private struct Cue {
+        let start: TimeInterval
+        let end: TimeInterval
+        let text: String
+    }
+
+    static func srt(_ segments: [TranscriptSegment]) -> String {
+        cues(for: segments).enumerated()
+            .map { index, cue in "\(index + 1)\n\(timing(cue, separator: ","))\n\(cue.text)\n" }
+            .joined(separator: "\n")
+    }
+
+    static func vtt(_ segments: [TranscriptSegment]) -> String {
+        let cues = cues(for: segments).map { cue in "\(timing(cue, separator: "."))\n\(cue.text)\n" }
+        return (["WEBVTT\n"] + cues).joined(separator: "\n")
+    }
+
+    private static func cues(for segments: [TranscriptSegment]) -> [Cue] {
+        var cues: [Cue] = []
         for segment in segments {
             let sentences = split(segment.text)
             let total = max(1, sentences.reduce(0) { $0 + $1.count })
@@ -93,11 +112,11 @@ enum TranscriptFormat: String, CaseIterable, Identifiable, Sendable {
             for sentence in sentences {
                 let length = span * Double(sentence.count) / Double(total)
                 let end = min(segment.end, cursor + length)
-                cues.append("\(cues.count + 1)\n\(stamp(cursor)) --> \(stamp(max(end, cursor + 0.2)))\n\(sentence)\n")
+                cues.append(Cue(start: cursor, end: max(end, cursor + 0.2), text: sentence))
                 cursor = end
             }
         }
-        return cues.joined(separator: "\n")
+        return cues
     }
 
     private static func split(_ text: String) -> [String] {
@@ -123,13 +142,18 @@ enum TranscriptFormat: String, CaseIterable, Identifiable, Sendable {
         return sentences
     }
 
-    private static func stamp(_ seconds: TimeInterval) -> String {
+    private static func timing(_ cue: Cue, separator: String) -> String {
+        "\(stamp(cue.start, separator: separator)) --> \(stamp(cue.end, separator: separator))"
+    }
+
+    private static func stamp(_ seconds: TimeInterval, separator: String) -> String {
         let millis = Int((max(0, seconds) * 1000).rounded())
         return String(
-            format: "%02d:%02d:%02d,%03d",
+            format: "%02d:%02d:%02d%@%03d",
             millis / 3_600_000,
             (millis / 60000) % 60,
             (millis / 1000) % 60,
+            separator,
             millis % 1000
         )
     }

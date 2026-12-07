@@ -48,6 +48,7 @@ final class AppContext {
     let updates: UpdateController
     let dictation: DictationController
     let transcriber: FileTranscriber
+    let api: LocalAPIServer
 
     init() {
         settings = AppSettings()
@@ -68,6 +69,7 @@ final class AppContext {
             rewriter: rewriter
         )
         transcriber = FileTranscriber(settings: settings, models: models, vocabulary: vocabulary, rewriter: rewriter)
+        api = LocalAPIServer(settings: settings, models: models, vocabulary: vocabulary)
     }
 }
 
@@ -84,6 +86,7 @@ extension View {
             .environmentObject(context.updates)
             .environmentObject(context.dictation)
             .environmentObject(context.transcriber)
+            .environmentObject(context.api)
     }
 }
 

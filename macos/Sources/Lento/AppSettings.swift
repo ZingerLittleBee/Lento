@@ -87,10 +87,20 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(onboardingDone, forKey: "onboardingDone") }
     }
 
+    @Published var apiEnabled: Bool {
+        didSet { defaults.set(apiEnabled, forKey: "apiEnabled") }
+    }
+
+    @Published var apiPort: Int {
+        didSet { defaults.set(apiPort, forKey: "apiPort") }
+    }
+
     @Published private(set) var launchAtLogin: Bool
 
     static let idleMinuteChoices = [1, 2, 5, 15, 30]
     static let retentionChoices = [7, 30, 90, 0]
+    static let defaultAPIPort = 8686
+    static let apiPortRange = 1024...65535
 
     init() {
         defaults.register(defaults: [
@@ -101,7 +111,8 @@ final class AppSettings: ObservableObject {
             "idleMinutes": 2,
             "playSounds": true,
             "saveHistory": true,
-            "retentionDays": 30
+            "retentionDays": 30,
+            "apiPort": Self.defaultAPIPort
         ])
         triggerKey = TriggerKey(rawValue: defaults.string(forKey: "triggerKey") ?? "") ?? .rightOption
         doubleTapLock = defaults.bool(forKey: "doubleTapLock")
@@ -122,6 +133,8 @@ final class AppSettings: ObservableObject {
         saveHistory = defaults.bool(forKey: "saveHistory")
         retentionDays = defaults.integer(forKey: "retentionDays")
         onboardingDone = defaults.bool(forKey: "onboardingDone")
+        apiEnabled = defaults.bool(forKey: "apiEnabled")
+        apiPort = defaults.integer(forKey: "apiPort")
         launchAtLogin = SMAppService.mainApp.status == .enabled
         exportWorkerIdleTimeout()
     }

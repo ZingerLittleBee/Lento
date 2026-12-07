@@ -8,6 +8,7 @@ enum SettingsTab: Int, CaseIterable {
     case output
     case styles
     case model
+    case api
 
     static let width: CGFloat = 520
 
@@ -18,6 +19,7 @@ enum SettingsTab: Int, CaseIterable {
         case .output: "输出"
         case .styles: "风格"
         case .model: "模型"
+        case .api: "接口"
         }
     }
 
@@ -28,6 +30,7 @@ enum SettingsTab: Int, CaseIterable {
         case .output: "text.cursor"
         case .styles: "wand.and.stars"
         case .model: "cpu"
+        case .api: "network"
         }
     }
 }
@@ -139,6 +142,8 @@ struct SettingsPage: View {
                 StyleSettings()
             case .model:
                 ModelSettings()
+            case .api:
+                APISettings()
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)

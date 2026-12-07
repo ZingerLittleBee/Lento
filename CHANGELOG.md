@@ -4,6 +4,10 @@ All notable changes to Lento are recorded here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+### Added
+
+- An OpenAI-compatible local transcription API on `127.0.0.1`, with JSON, text, verbose JSON, SRT, and WebVTT output and streaming.
+
 ## [0.1.0] - 2026-12-07
 
 ### Added

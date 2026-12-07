@@ -13,6 +13,7 @@ Lento is a native macOS speech-to-text app. Hold a key, speak, release, and the 
 - **History.** Searchable, with copy, delete, Markdown export, and a retention period.
 - **Vocabulary.** Names and jargon you add are written your way: Chinese homophones are rewritten to the listed form, Latin terms are normalized to the listed casing.
 - **Model management.** Download the standard (0.6B) or Pro (1.7B) model, switch between them, or reuse models already downloaded by Chime.
+- **Local API.** An OpenAI-compatible speech-to-text endpoint on `127.0.0.1`, so other tools can transcribe audio with Lento's models.
 - **Automatic updates.** Lento checks for new versions once a day and installs them when it quits. Both can be turned off in the General settings page.
 
 ## Install
@@ -55,7 +56,27 @@ Models are downloaded from the Chime release assets, verified against pinned SHA
 | Pro 1.7B | 846 MB | Higher accuracy, more memory |
 | Polish engine | 78 MB | Used only by the written polish style |
 
-Audio never leaves the Mac. The network is used to download models and to check for updates. Text leaves the Mac only when a rewrite style is set to use an OpenAI-compatible endpoint, and then it goes to that endpoint.
+Audio never leaves the Mac. The local API listens on the loopback interface only. The network is used to download models and to check for updates. Text leaves the Mac only when a rewrite style is set to use an OpenAI-compatible endpoint, and then it goes to that endpoint.
+
+## Local API
+
+Turn on the API in the API settings page and Lento serves OpenAI's speech-to-text endpoints at `http://127.0.0.1:8686/v1` (the port is configurable). It accepts connections from this Mac only and ignores the API key, so any value works.
+
+```sh
+curl http://127.0.0.1:8686/v1/audio/transcriptions -F file=@recording.m4a
+```
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8686/v1", api_key="lento")
+with open("recording.m4a", "rb") as audio:
+    print(client.audio.transcriptions.create(model="whisper-1", file=audio).text)
+```
+
+- `POST /v1/audio/transcriptions` takes a multipart `file` in any format macOS can decode (wav, mp3, m4a, flac, ogg, aiff, caf, mp4, mov, and more). `response_format` is `json`, `text`, `verbose_json`, `srt`, or `vtt`. `stream=true` sends `transcript.text.delta` and `transcript.text.done` events as each segment finishes. `prompt` is added to the vocabulary as context.
+- `GET /v1/models` lists the active model. The `model` field of a request is ignored: transcription always uses the active model, vocabulary, and output style, the same as file transcription.
+- Requests run one at a time, a request is cancelled when its client disconnects, and nothing is saved to the history.
 
 ## Layout
 

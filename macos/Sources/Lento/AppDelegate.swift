@@ -26,6 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         context.settings.applyActivationPolicy()
         context.updates.start()
+        context.api.activate()
         buildMainMenu()
         buildStatusItem()
         wire()
@@ -58,6 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         context.dictation.releaseModel()
         context.transcriber.stopAll()
         context.rewriter.shutdown()
+        context.api.shutdown()
     }
 
     private static var launchedAsLoginItem: Bool {
@@ -74,8 +76,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         context.navigation.openSettings = { [weak self] tab in
             self?.settingsWindow.show(tab)
         }
-        context.models.onActiveModelChanged = { [weak dictation] in
+        context.models.onActiveModelChanged = { [weak dictation, weak api = context.api] in
             dictation?.releaseModel()
+            api?.releaseModel()
         }
         onboarding.onFinish = { [weak self] in
             self?.mainWindow.show()
