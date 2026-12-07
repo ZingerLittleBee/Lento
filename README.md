@@ -15,7 +15,13 @@ Lento is a native macOS speech-to-text app. Hold a key, speak, release, and the 
 - **Model management.** Download the standard (0.6B) or Pro (1.7B) model, switch between them, or reuse models already downloaded by Chime.
 - **Automatic updates.** Lento checks for new versions once a day and installs them when it quits. Both can be turned off in the General settings page.
 
-## Requirements
+## Install
+
+Download `Lento-X.Y.Z.dmg` from the [latest release](https://github.com/ZingerLittleBee/Lento/releases/latest), open it, and drag Lento into Applications. Lento needs an Apple Silicon Mac running macOS 14 or later. The app is signed with a Developer ID certificate and notarized by Apple, and it updates itself from then on.
+
+Lento runs in the menu bar. On first launch it walks through the permissions below and downloads a speech model.
+
+## Build requirements
 
 - Apple Silicon Mac running macOS 14 or later
 - Xcode with the Swift 6 toolchain and the Metal toolchain
@@ -29,6 +35,8 @@ make run
 ```
 
 `make app` builds the Rust core, builds the Swift app, and assembles a signed bundle at `dist/Lento.app`. The bundle is signed with the first Apple Development identity in the keychain and falls back to ad-hoc signing. Set `SIGN_IDENTITY` to choose another identity.
+
+macOS ties the Microphone and Accessibility permissions to the code signature, so switching between a local build and the installed release asks for them again.
 
 ## Permissions
 
