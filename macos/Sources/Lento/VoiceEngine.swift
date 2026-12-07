@@ -170,6 +170,22 @@ final class VoiceEngine: @unchecked Sendable {
     }
 }
 
+enum TranscriptJoin {
+    private static let spacedPunctuation: Set<Character> = [".", ",", "!", "?", ";", ":", ")", "]", "}", "%"]
+
+    static func join(_ existing: String, _ next: String) -> String {
+        existing + separator(existing, next) + next
+    }
+
+    static func separator(_ existing: String, _ next: String) -> String {
+        guard let last = existing.last, let first = next.first,
+              first.isASCII, first.isLetter || first.isNumber,
+              last.isASCII, last.isLetter || last.isNumber || spacedPunctuation.contains(last)
+        else { return "" }
+        return " "
+    }
+}
+
 enum ScriptSpacing {
     private static let cjk = "\\u3400-\\u4DBF\\u4E00-\\u9FFF"
     private static let latin = "A-Za-z0-9"

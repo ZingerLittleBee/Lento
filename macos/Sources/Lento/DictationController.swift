@@ -400,7 +400,7 @@ final class DictationController: ObservableObject {
     private func tick() {
         guard phase.isBusy, let snapshot = engine.snapshot() else { return }
         for chunk in snapshot.commitChunks {
-            committedText = Self.join(committedText, chunk)
+            committedText = TranscriptJoin.join(committedText, chunk)
         }
 
         switch snapshot.state {
@@ -414,7 +414,7 @@ final class DictationController: ObservableObject {
                     phase = next
                 }
             }
-            updatePreview(Self.join(committedText, snapshot.text))
+            updatePreview(TranscriptJoin.join(committedText, snapshot.text))
         case .finishing:
             if phase.isCapturing {
                 gesture = .none
@@ -450,7 +450,7 @@ final class DictationController: ObservableObject {
         meter.level = 0
 
         let tail = snapshot.noop ? "" : snapshot.text
-        let joined = Self.join(committedText, tail).trimmingCharacters(in: .whitespacesAndNewlines)
+        let joined = TranscriptJoin.join(committedText, tail).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !joined.isEmpty else {
             if let error = snapshot.error {
                 fail(Failure(message: "这一段没有识别出来", detail: error, action: nil))
@@ -553,13 +553,5 @@ final class DictationController: ObservableObject {
         guard settings.playSounds, let sound = NSSound(named: NSSound.Name(name)) else { return }
         sound.volume = 0.3
         sound.play()
-    }
-
-    private static func join(_ existing: String, _ segment: String) -> String {
-        guard !segment.isEmpty else { return existing }
-        guard !existing.isEmpty else { return segment }
-        let needsSpace = existing.last.map { $0.isASCII && ($0.isLetter || $0.isNumber) } == true
-            && segment.first.map { $0.isASCII && ($0.isLetter || $0.isNumber) } == true
-        return needsSpace ? "\(existing) \(segment)" : "\(existing)\(segment)"
     }
 }

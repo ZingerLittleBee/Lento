@@ -295,12 +295,12 @@ enum TranscriptionRunner {
             try? await Task.sleep(for: .milliseconds(30))
             guard let snapshot = engine.snapshot() else { continue }
             for piece in snapshot.commitChunks {
-                collected = join(collected, piece)
+                collected = TranscriptJoin.join(collected, piece)
             }
             switch snapshot.state {
             case .done:
                 engine.end()
-                let text = join(collected, snapshot.noop ? "" : snapshot.text)
+                let text = TranscriptJoin.join(collected, snapshot.noop ? "" : snapshot.text)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 if text.isEmpty, let error = snapshot.error {
                     throw LentoError(message: error)
@@ -362,14 +362,6 @@ enum TranscriptionRunner {
             }
         }
         return (first + bestStart + quietFrames / 2) * frame
-    }
-
-    private static func join(_ existing: String, _ segment: String) -> String {
-        guard !segment.isEmpty else { return existing }
-        guard !existing.isEmpty else { return segment }
-        let needsSpace = existing.last.map { $0.isASCII && ($0.isLetter || $0.isNumber) } == true
-            && segment.first.map { $0.isASCII && ($0.isLetter || $0.isNumber) } == true
-        return needsSpace ? "\(existing) \(segment)" : "\(existing)\(segment)"
     }
 }
 

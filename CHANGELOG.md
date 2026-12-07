@@ -7,6 +7,7 @@ All notable changes to Lento are recorded here. The format follows [Keep a Chang
 ### Fixed
 
 - Long audio in file transcription and the local API is split at the same points on every run, so repeated transcriptions of a file match.
+- Long English dictation keeps the space between sentences where the engine commits a segment.
 
 ## [0.1.1] - 2026-12-07
 

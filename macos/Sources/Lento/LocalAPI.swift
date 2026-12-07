@@ -505,15 +505,7 @@ private final class RunProgress: @unchecked Sendable {
     func append(_ piece: String) -> String {
         lock.lock()
         defer { lock.unlock() }
-        let delta: String
-        if joined.isEmpty {
-            delta = piece
-        } else if let last = joined.last, let first = piece.first,
-                  last.isASCII, !last.isWhitespace, first.isASCII, first.isLetter || first.isNumber {
-            delta = " " + piece
-        } else {
-            delta = piece
-        }
+        let delta = TranscriptJoin.separator(joined, piece) + piece
         joined += delta
         return delta
     }
