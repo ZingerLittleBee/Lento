@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build Lento.app
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up the toolchains
+        uses: ./.github/actions/setup-toolchains
+
+      - name: Build
+        run: make app
+
+      - name: Check the bundle
+        run: |
+          set -euo pipefail
+          codesign --verify --deep --strict --verbose=2 dist/Lento.app
+          test "$(plutil -extract CFBundleVersion raw dist/Lento.app/Contents/Info.plist)" = \
+            "$(plutil -extract CFBundleShortVersionString raw dist/Lento.app/Contents/Info.plist)"
+          test -s dist/Lento.app/Contents/Resources/mlx.metallib
+          test -d dist/Lento.app/Contents/Frameworks/Sparkle.framework
