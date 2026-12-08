@@ -17,16 +17,16 @@ final class LocalAPIServer: ObservableObject {
     private let settings: AppSettings
     private let models: ModelManager
     private let vocabulary: VocabularyStore
-    private let engine = VoiceEngine()
-    private let queue = TranscriptionQueue()
+    private let engine: SharedVoiceEngine
     private var server: HTTPServer?
     private var generation = 0
     private var subscription: AnyCancellable?
 
-    init(settings: AppSettings, models: ModelManager, vocabulary: VocabularyStore) {
+    init(settings: AppSettings, models: ModelManager, vocabulary: VocabularyStore, engine: SharedVoiceEngine) {
         self.settings = settings
         self.models = models
         self.vocabulary = vocabulary
+        self.engine = engine
     }
 
     func activate() {
@@ -38,15 +38,10 @@ final class LocalAPIServer: ObservableObject {
             }
     }
 
-    func releaseModel() {
-        engine.shutdown()
-    }
-
     func shutdown() {
         subscription = nil
         server?.stop()
         server = nil
-        engine.shutdown()
     }
 
     private func apply(enabled: Bool, port: Int) {
@@ -62,7 +57,7 @@ final class LocalAPIServer: ObservableObject {
             return
         }
         let current = generation
-        let api = TranscriptionAPI(engine: engine, queue: queue) { [weak self] in
+        let api = TranscriptionAPI(engine: engine) { [weak self] in
             await self?.context()
         }
         do {
@@ -120,30 +115,6 @@ final class LocalAPIServer: ObservableObject {
             style: settings.style.engineStyle,
             insertSpaces: settings.spaceBetweenScripts
         )
-    }
-}
-
-actor TranscriptionQueue {
-    private var busy = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    func run<T: Sendable>(_ work: @Sendable () async throws -> T) async throws -> T {
-        if busy {
-            await withCheckedContinuation { waiters.append($0) }
-        } else {
-            busy = true
-        }
-        defer { next() }
-        try Task.checkCancellation()
-        return try await work()
-    }
-
-    private func next() {
-        if waiters.isEmpty {
-            busy = false
-        } else {
-            waiters.removeFirst().resume()
-        }
     }
 }
 
@@ -227,8 +198,7 @@ struct TranscriptionAPI: Sendable {
         "lento-\(tier.rawValue)"
     }
 
-    let engine: VoiceEngine
-    let queue: TranscriptionQueue
+    let engine: SharedVoiceEngine
     let context: @Sendable () async -> Context?
 
     func handle(_ request: HTTPRequest, _ responder: HTTPResponder) async {
@@ -353,19 +323,17 @@ struct TranscriptionAPI: Sendable {
         }
         let segments: [TranscriptSegment]
         do {
-            segments = try await queue.run { [engine] in
-                try await TranscriptionRunner.run(config, engine: engine) { event in
-                    switch event {
-                    case let .duration(value):
-                        progress.setDuration(value)
-                    case let .segment(segment):
-                        let delta = progress.append(segment.text)
-                        if stream {
-                            responder.write(Self.event(TextEvent(type: "transcript.text.delta", delta: delta)))
-                        }
-                    case .progress:
-                        break
+            segments = try await TranscriptionRunner.run(config, engine: engine) { event in
+                switch event {
+                case let .duration(value):
+                    progress.setDuration(value)
+                case let .segment(segment):
+                    let delta = progress.append(segment.text)
+                    if stream {
+                        responder.write(Self.event(TextEvent(type: "transcript.text.delta", delta: delta)))
                     }
+                case .progress:
+                    break
                 }
             }
         } catch is CancellationError {

@@ -45,6 +45,7 @@ final class AppContext {
     let styles: StyleStore
     let rewriteModels: RewriteModels
     let rewriter: Rewriter
+    let voiceEngine: SharedVoiceEngine
     let updates: UpdateController
     let dictation: DictationController
     let transcriber: FileTranscriber
@@ -59,6 +60,7 @@ final class AppContext {
         styles = StyleStore(settings: settings)
         rewriteModels = RewriteModels(settings: settings)
         rewriter = Rewriter(settings: settings, models: rewriteModels)
+        voiceEngine = SharedVoiceEngine()
         updates = UpdateController()
         dictation = DictationController(
             settings: settings,
@@ -66,10 +68,22 @@ final class AppContext {
             history: history,
             vocabulary: vocabulary,
             styles: styles,
-            rewriter: rewriter
+            rewriter: rewriter,
+            engine: voiceEngine
         )
-        transcriber = FileTranscriber(settings: settings, models: models, vocabulary: vocabulary, rewriter: rewriter)
-        api = LocalAPIServer(settings: settings, models: models, vocabulary: vocabulary)
+        transcriber = FileTranscriber(
+            settings: settings,
+            models: models,
+            vocabulary: vocabulary,
+            rewriter: rewriter,
+            engine: voiceEngine
+        )
+        api = LocalAPIServer(
+            settings: settings,
+            models: models,
+            vocabulary: vocabulary,
+            engine: voiceEngine
+        )
     }
 }
 
