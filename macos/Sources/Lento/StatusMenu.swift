@@ -128,17 +128,22 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         let devices = NSMenu()
         let systemTitle = AudioDevices.defaultInputName().map { "跟随系统（\($0)）" } ?? "跟随系统"
         let systemItem = MenuAction(systemTitle) {
-            settings.microphoneUID = nil
+            settings.selectMicrophone(nil)
         }
         systemItem.state = settings.microphoneUID == nil ? .on : .off
         devices.addItem(systemItem)
-        for device in AudioDevices.inputDevices() {
-            let uid = device.uid
+        let inputs = AudioDevices.inputDevices()
+        for device in inputs {
             let deviceItem = MenuAction(device.name) {
-                settings.microphoneUID = uid
+                settings.selectMicrophone(device)
             }
-            deviceItem.state = settings.microphoneUID == uid ? .on : .off
+            deviceItem.state = settings.microphoneUID == device.uid ? .on : .off
             devices.addItem(deviceItem)
+        }
+        if let title = settings.disconnectedMicrophoneTitle(among: inputs) {
+            let missingItem = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            missingItem.state = .on
+            devices.addItem(missingItem)
         }
         microphone.submenu = devices
         menu.addItem(.separator())

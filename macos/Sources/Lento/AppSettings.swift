@@ -13,8 +13,12 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(doubleTapLock, forKey: "doubleTapLock") }
     }
 
-    @Published var microphoneUID: String? {
+    @Published private(set) var microphoneUID: String? {
         didSet { defaults.set(microphoneUID, forKey: "microphoneUID") }
+    }
+
+    @Published private(set) var microphoneName: String? {
+        didSet { defaults.set(microphoneName, forKey: "microphoneName") }
     }
 
     @Published var style: StyleChoice {
@@ -116,7 +120,15 @@ final class AppSettings: ObservableObject {
         ])
         triggerKey = TriggerKey(rawValue: defaults.string(forKey: "triggerKey") ?? "") ?? .rightOption
         doubleTapLock = defaults.bool(forKey: "doubleTapLock")
-        microphoneUID = defaults.string(forKey: "microphoneUID")
+        let pinnedUID = defaults.string(forKey: "microphoneUID")
+        microphoneUID = pinnedUID
+        if let pinnedName = defaults.string(forKey: "microphoneName") {
+            microphoneName = pinnedName
+        } else {
+            let pinnedName = AudioDevices.inputDevices().first { $0.uid == pinnedUID }?.name
+            microphoneName = pinnedName
+            defaults.set(pinnedName, forKey: "microphoneName")
+        }
         style = StyleChoice(rawValue: defaults.string(forKey: "outputStyle") ?? "") ?? .builtIn(.lightClean)
         rewriteProvider = RewriteProvider(rawValue: defaults.string(forKey: "rewriteProvider") ?? "") ?? .local
         rewriteModel = RewriteModelItem(rawValue: defaults.string(forKey: "rewriteModel") ?? "") ?? .large
@@ -137,6 +149,16 @@ final class AppSettings: ObservableObject {
         apiPort = defaults.integer(forKey: "apiPort")
         launchAtLogin = SMAppService.mainApp.status == .enabled
         exportWorkerIdleTimeout()
+    }
+
+    func selectMicrophone(_ device: AudioInputDevice?) {
+        microphoneName = device?.name
+        microphoneUID = device?.uid
+    }
+
+    func disconnectedMicrophoneTitle(among devices: [AudioInputDevice]) -> String? {
+        guard let uid = microphoneUID, !devices.contains(where: { $0.uid == uid }) else { return nil }
+        return "\(microphoneName ?? "已选的麦克风")（未连接，暂用系统默认）"
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {

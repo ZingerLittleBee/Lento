@@ -367,11 +367,14 @@ struct DictationSettings: View {
                 }
             }
             Section("麦克风") {
-                Picker("输入设备", selection: $settings.microphoneUID) {
+                Picker("输入设备", selection: microphoneSelection) {
                     Text(defaultDeviceName.map { "跟随系统（\($0)）" } ?? "跟随系统")
                         .tag(String?.none)
                     ForEach(devices) { device in
                         Text(device.name).tag(String?.some(device.uid))
+                    }
+                    if let title = settings.disconnectedMicrophoneTitle(among: devices) {
+                        Text(title).tag(settings.microphoneUID)
                     }
                 }
                 LabeledContent("输入音量") {
@@ -406,13 +409,20 @@ struct DictationSettings: View {
         }
     }
 
+    private var microphoneSelection: Binding<String?> {
+        Binding(
+            get: { settings.microphoneUID },
+            set: { uid in
+                guard uid != settings.microphoneUID else { return }
+                settings.selectMicrophone(devices.first { $0.uid == uid })
+            }
+        )
+    }
+
     private func reloadDevices() {
         devices = AudioDevices.inputDevices()
         defaultDeviceName = AudioDevices.defaultInputName()
         microphoneGranted = Permissions.microphoneGranted
-        if let uid = settings.microphoneUID, !devices.contains(where: { $0.uid == uid }) {
-            settings.microphoneUID = nil
-        }
     }
 
     private func requestMicrophone() {
