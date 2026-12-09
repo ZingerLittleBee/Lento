@@ -8,6 +8,8 @@ All notable changes to Lento are recorded here. The format follows [Keep a Chang
 
 - Long audio in file transcription and the local API is split at the same points on every run, so repeated transcriptions of a file match.
 - Long English dictation keeps the space between sentences where the engine commits a segment.
+- Dictation reads the chosen microphone directly, so a recording no longer starts on the system's default input or goes silent when the input is switched as it begins.
+- A dictation in progress moves to the right input when a microphone is unplugged or reconnected, or when the system's default input changes while no microphone is chosen.
 
 ## [0.1.1] - 2026-12-07
 

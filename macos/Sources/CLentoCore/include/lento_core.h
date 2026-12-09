@@ -38,14 +38,4 @@ void lento_string_free(char *ptr);
 }
 #endif
 
-#ifdef __OBJC__
-#import <Foundation/Foundation.h>
-
-NS_ASSUME_NONNULL_BEGIN
-
-BOOL lento_objc_try(void (NS_NOESCAPE ^block)(void), NSError * _Nullable * _Nullable outError);
-
-NS_ASSUME_NONNULL_END
-#endif
-
 #endif
